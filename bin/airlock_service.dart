@@ -44,6 +44,19 @@
 ///                               release means changing this var in the
 ///                               same deploy, or the airlock refuses every
 ///                               one of its requests until it does.
+///   AIRLOCK_PROGRAM_DRIVER_SOCKET_DIR  the directory holding each suit's
+///                               own program driver socket, one level up
+///                               from `<suit-name>/driver.sock` (infra-a5,
+///                               29 Nov: `/run/program` on syd). Each
+///                               suit's own program-open/program-contained
+///                               process is expected to be running as that
+///                               suit's own OS user — checked the same way
+///                               as AIRLOCK_WEB_DRIVER_USER, with no
+///                               per-suit user to set.
+///   AIRLOCK_PROGRAM_DRIVER_RELEASE  optional, same shape and meaning as
+///                               AIRLOCK_WEB_DRIVER_RELEASE: one release
+///                               for every suit's program driver, since
+///                               infra deploys one binary for all of them.
 library;
 
 import 'dart:io';
@@ -58,15 +71,19 @@ Future<void> main() async {
   final modelDriverSockets =
       Platform.environment['AIRLOCK_MODEL_DRIVER_SOCKETS'];
   final webDriverUserName = Platform.environment['AIRLOCK_WEB_DRIVER_USER'];
+  final programDriverSocketDir =
+      Platform.environment['AIRLOCK_PROGRAM_DRIVER_SOCKET_DIR'];
   if (logbookSocket == null ||
       logbookReadSocket == null ||
       webDriverSocket == null ||
       modelDriverSockets == null ||
-      webDriverUserName == null) {
+      webDriverUserName == null ||
+      programDriverSocketDir == null) {
     stderr.writeln(
       'airlock service: set AIRLOCK_LOGBOOK_SOCKET, '
       'AIRLOCK_LOGBOOK_READ_SOCKET, AIRLOCK_WEB_DRIVER_SOCKET, '
-      'AIRLOCK_MODEL_DRIVER_SOCKETS and AIRLOCK_WEB_DRIVER_USER',
+      'AIRLOCK_MODEL_DRIVER_SOCKETS, AIRLOCK_WEB_DRIVER_USER and '
+      'AIRLOCK_PROGRAM_DRIVER_SOCKET_DIR',
     );
     exitCode = 64;
     return;
@@ -94,6 +111,15 @@ Future<void> main() async {
     exitCode = 64;
     return;
   }
+  final programDriverRelease = _expectedRelease('AIRLOCK_PROGRAM_DRIVER_RELEASE');
+  if (!programDriverRelease.ok) {
+    stderr.writeln(
+      'airlock service: AIRLOCK_PROGRAM_DRIVER_RELEASE, when set, must be '
+      'a release id ("<sha>-<digest>")',
+    );
+    exitCode = 64;
+    return;
+  }
   final RoutesModelCallsBySignIn modelDriver;
   try {
     modelDriver = RoutesModelCallsBySignIn.fromSocketsFile(
@@ -104,6 +130,11 @@ Future<void> main() async {
     exitCode = 64;
     return;
   }
+
+  final programDrivers = ProgramDriversBySuit(
+    Directory(programDriverSocketDir),
+    expectedRelease: programDriverRelease.release,
+  );
 
   final entryIndex = EntryIndex();
   final grants = GrantsReaches();
@@ -126,9 +157,9 @@ Future<void> main() async {
   await runAirlockService(
     subscribe: () => LogbookReader(logbookReadSocket).subscribe(),
     airlock: airlock,
-    drivers: (
+    driversFor: (suit) => (
       files: null,
-      programs: null,
+      programs: programDrivers.forSuit(suit),
       web: WebRequestDriverSocket(
         File(webDriverSocket),
         checkDriver: checkDriverRelease(
@@ -147,9 +178,11 @@ Future<void> main() async {
     // No writer wired for either reply kind: the airlock depends on no
     // `*_module` package — a module writes its own reply requests against
     // is_airlock_api's WritesReplyRequests, outside this process; where
-    // that code runs is still open. Teams' own replies are unaffected —
-    // they go through agent_loop's teams-reply-drawing and the ordinary
-    // MakesWebRequests grant, never through this path.
+    // that code runs is still open. Teams' reply goes through two separate
+    // grants, not around this path: teams-reply-drawing turns the reply
+    // into web requests (a `Starts`, through the program driver above,
+    // null before infra-a5's 29 Nov fix), which are then sent as an
+    // ordinary MakesWebRequests.
     //
     // When pinned-body writers are wired here, build their collection as
     // `PinnedBodyReplyWriters.of(writers) ?? (throw StateError('two reply

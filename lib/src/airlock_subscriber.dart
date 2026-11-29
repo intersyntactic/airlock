@@ -169,9 +169,11 @@ final class _Buffered {
 /// left to wait on a `trajectory-closed` entry that may be a long time
 /// coming, or none at all.
 ///
-/// [drivers] is the same set for every trajectory — tonight, the web
-/// driver and the model driver (`AsksTheModel`); no file or program driver
-/// yet (scope trimmed for the demo).
+/// [driversFor] picks a trajectory's drivers from its own suit — the web
+/// driver and the model driver (`AsksTheModel`) are the same for every
+/// trajectory, but the program driver is suit-specific (one
+/// `program-open@`/`program-contained@` process per suit, on its own
+/// socket); no file driver yet (task 100's own design).
 ///
 /// Nothing is decided until the backlog has fully arrived ([CaughtUp]):
 /// every `proposed` entry found before then is held in [_Buffered] rather
@@ -193,7 +195,7 @@ Future<void> runAirlockService({
   required Stream<Subscribed> Function() subscribe,
   required DecidesActionsAndWritesToTheLogbook<FlightRules, PlaceInTrajectory>
   airlock,
-  required Drivers drivers,
+  required Drivers Function(Suit suit) driversFor,
   required bool proposalsEnabled,
   required EntryIndex entryIndex,
   required Future<void> Function(EntryId proposed, String why) writeRejection,
@@ -239,7 +241,7 @@ Future<void> runAirlockService({
     if (rules == null || suit == null) return null;
     return trajectories[id] = Trajectory(
       id: id,
-      drivers: drivers,
+      drivers: driversFor(suit),
       airlock: airlock,
       rules: rules,
       suit: suit,
