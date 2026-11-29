@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.8.0
+
+Locks `checked_json` to 0.4.2 (0.4.0 overran the stack on deeply
+nested JSON; 0.4.1 fixed `JsonObject.decode`/`parse` but left
+`decodeJsonRefusingDuplicateKeysAndUnsafeIntegers` unguarded, which
+0.4.2 closes) — within the existing `^0.4.0` constraint.
+
+`runAirlockService` takes `driversFor(Suit)` in place of one fixed
+`Drivers`, so each trajectory's drivers come from its own suit rather
+than every trajectory sharing the same set. New `ProgramDriversBySuit`
+resolves and caches a program driver per suit, checking its identity
+against that suit's own OS user (each suit's `program-open@`/
+`program-contained@` process runs as the suit itself) — fixes
+`teams-reply-drawing` and every other program-dispatched action
+always ending `NothingRan`, since every trajectory previously got
+`programs: null`. New env vars: `AIRLOCK_PROGRAM_DRIVER_SOCKET_DIR`
+(required) and `AIRLOCK_PROGRAM_DRIVER_RELEASE` (optional, same shape
+as `AIRLOCK_WEB_DRIVER_RELEASE`). `files` stays `null` for every suit —
+task 100's file-grant design isn't ready.
+
 ## 0.7.0
 
 Drops `is_effects` entirely, following its dissolution into
