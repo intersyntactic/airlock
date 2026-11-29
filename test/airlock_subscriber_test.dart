@@ -106,6 +106,7 @@ final _rulesJson = {
 Future<(TrajectoryId, ObjectId)> _admitAndAssign(
   LogbookWriter writer, {
   Map<String, Object?>? rules,
+  String suit = 'suit-1',
 }) async {
   const admittedKind = 'event-admitted-to-mission';
   final admittedBody = Uint8List.fromList(
@@ -136,7 +137,7 @@ Future<(TrajectoryId, ObjectId)> _admitAndAssign(
             'trajectory': trajectoryId.hex,
             'mission': MissionId.of(admittedObject).hex,
             'loopUser': 'loop-1',
-            'suit': 'suit-1',
+            'suit': suit,
           }),
         ),
       ),
@@ -155,8 +156,9 @@ Future<(TrajectoryId, ObjectId)> _admitAndAssign(
 Future<EntryId> _propose(
   LogbookWriter writer, {
   Map<String, Object?>? rules,
+  String suit = 'suit-1',
 }) async {
-  final (_, assignedHash) = await _admitAndAssign(writer, rules: rules);
+  final (_, assignedHash) = await _admitAndAssign(writer, rules: rules, suit: suit);
 
   final proposedBody = Uint8List.fromList(
     utf8.encode(jsonEncode({'program': 'read', 'place': 1, 'input': ''})),
@@ -224,6 +226,7 @@ void main() {
       uidOf: (user) => switch (user) {
         'loop-1' => UserId.parse(_realUid),
         'suit-1' => UserId.parse(_realUid + 1),
+        'suit-2' => UserId.parse(_realUid + 2),
         _ => null,
       },
     );
@@ -250,7 +253,7 @@ void main() {
         runAirlockService(
           subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
           airlock: airlock,
-          drivers: const (files: null, programs: null, web: null, model: null),
+          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: true,
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
@@ -269,6 +272,45 @@ void main() {
       // drivers is null): the proposal is still decided, written and
       // answered, but with nothing able to carry it out.
       expect(outcome, isA<NothingRan>());
+    },
+  );
+
+  test(
+    'builds each trajectory\'s drivers from its own suit, not one fixed set',
+    () async {
+      final proposedId = await _propose(
+        LogbookWriter(harness.socketPath),
+        suit: 'suit-2',
+      );
+
+      final seenSuits = <Suit>[];
+      final entryIndex = EntryIndex();
+      final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+        LogbookClient(harness.socketPath),
+        decide: (trajectory, reach, rules) =>
+            const Allow.withNoPaths(by: DecidedBy.rules),
+        entryOn: entryIndex.entryOn,
+      );
+
+      unawaited(
+        runAirlockService(
+          subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
+          airlock: airlock,
+          driversFor: (suit) {
+            seenSuits.add(suit);
+            return const (files: null, programs: null, web: null, model: null);
+          },
+          proposalsEnabled: true,
+          entryIndex: entryIndex,
+          writeRejection: airlock.writeRejection,
+          writeLogbookEntry: airlock.writeLogbookEntry,
+          say: (_) {},
+        ),
+      );
+
+      final answer = await _awaitAnswer(harness, proposedId);
+      expect(answer, isNotNull, reason: 'no answer within 2s');
+      expect(seenSuits, [Suit.parse('suit-2')]);
     },
   );
 
@@ -318,7 +360,7 @@ void main() {
         runAirlockService(
           subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
           airlock: airlock,
-          drivers: const (files: null, programs: null, web: null, model: null),
+          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: true,
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
@@ -364,7 +406,7 @@ void main() {
         runAirlockService(
           subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
           airlock: airlock,
-          drivers: const (files: null, programs: null, web: null, model: null),
+          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: false,
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
@@ -452,7 +494,7 @@ void main() {
             const CaughtUp(null),
           ]),
           airlock: airlock,
-          drivers: const (files: null, programs: null, web: null, model: null),
+          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: true,
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
@@ -512,7 +554,7 @@ void main() {
             yield* LogbookReader(harness.readSocketPath!).subscribe();
           },
           airlock: airlock,
-          drivers: const (files: null, programs: null, web: null, model: null),
+          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: true,
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
@@ -576,7 +618,7 @@ void main() {
         runAirlockService(
           subscribe: () => Stream.fromIterable([admitted, const CaughtUp(null)]),
           airlock: airlock,
-          drivers: const (files: null, programs: null, web: null, model: null),
+          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: true,
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
@@ -647,7 +689,7 @@ void main() {
         runAirlockService(
           subscribe: () => Stream.fromIterable([admitted, const CaughtUp(null)]),
           airlock: airlock,
-          drivers: const (files: null, programs: null, web: null, model: null),
+          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: true,
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
@@ -754,7 +796,7 @@ void main() {
             yield admitted;
           },
           airlock: airlock,
-          drivers: const (files: null, programs: null, web: null, model: null),
+          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: true,
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
@@ -856,7 +898,7 @@ void main() {
             yield closed;
           },
           airlock: airlock,
-          drivers: const (files: null, programs: null, web: null, model: null),
+          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: true,
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
