@@ -46,13 +46,14 @@
 ///                               one of its requests until it does.
 ///   AIRLOCK_PROGRAM_DRIVER_SOCKET_DIR  the directory holding each suit's
 ///                               own program driver socket, one level up
-///                               from `<suit-name>/driver.sock` (infra-a5,
-///                               29 Nov: `/run/program` on syd). Each
-///                               suit's own program-open/program-contained
-///                               process is expected to be running as that
-///                               suit's own OS user — checked the same way
-///                               as AIRLOCK_WEB_DRIVER_USER, with no
-///                               per-suit user to set.
+///                               from `<suit-name>/driver.sock` (infra's
+///                               own unit sets this to `/run/program`).
+///                               Each suit's own program-open/
+///                               program-contained process is expected to
+///                               be running as that suit's own OS user —
+///                               checked the same way as
+///                               AIRLOCK_WEB_DRIVER_USER, with no per-suit
+///                               user to set.
 ///   AIRLOCK_PROGRAM_DRIVER_RELEASE  optional, same shape and meaning as
 ///                               AIRLOCK_WEB_DRIVER_RELEASE: one release
 ///                               for every suit's program driver, since
@@ -180,9 +181,8 @@ Future<void> main() async {
     // is_airlock_api's WritesReplyRequests, outside this process; where
     // that code runs is still open. Teams' reply goes through two separate
     // grants, not around this path: teams-reply-drawing turns the reply
-    // into web requests (a `Starts`, through the program driver above,
-    // null before infra-a5's 29 Nov fix), which are then sent as an
-    // ordinary MakesWebRequests.
+    // into web requests (a `Starts`, through the program driver above),
+    // which are then sent as an ordinary MakesWebRequests.
     //
     // When pinned-body writers are wired here, build their collection as
     // `PinnedBodyReplyWriters.of(writers) ?? (throw StateError('two reply

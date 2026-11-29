@@ -8,10 +8,10 @@ import 'program_driver.dart';
 
 /// Builds a [ProgramDriverSocket] per suit, lazily and cached: each suit's
 /// own `program-open@`/`program-contained@` process runs as that suit's own
-/// OS user (infra-a5, 29 Nov), so the identity check comes straight from
-/// the suit's own name — no per-suit configuration beyond the one socket
-/// directory and the one release every suit's driver runs (infra deploys
-/// one binary for all suits, not one per suit).
+/// OS user, so the identity check comes straight from the suit's own name
+/// — no per-suit configuration beyond the one socket directory and the one
+/// release every suit's driver runs (infra deploys one binary for all
+/// suits, not one per suit).
 final class ProgramDriversBySuit {
   ProgramDriversBySuit(
     this._socketDir, {
