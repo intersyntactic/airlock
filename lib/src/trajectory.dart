@@ -51,6 +51,18 @@ abstract interface class DecidesActionsAndWritesToTheLogbook<R, P> {
     required Object? resultAsJson,
   });
 
+  /// Keeps [decision]'s grant to the file driver: a new
+  /// [fileRequestGrantedKind] entry extending its chain, naming [request]
+  /// (`is_file_request_vocabulary`'s own [encodeFileRequest]). An allowed
+  /// [Reads] or [Writes] takes this path instead of [writeResult]'s: the
+  /// grant names no result, since a program outside this service carries
+  /// the request out and writes the real outcome on its own chain. An
+  /// error thrown here ends the call, same as [writeDecision].
+  Future<void> writeFileGrant(
+    AirlockDecisionOnAction<P> decision,
+    FileRequest request,
+  );
+
   /// The kind and body of [entry], when it belongs to [trajectory]: the
   /// body as text, after its `<kind>\n<previous>\n` header. Or [NothingRan]
   /// with why not. Whoever reads it checks the kind it expects, since a
@@ -60,6 +72,22 @@ abstract interface class DecidesActionsAndWritesToTheLogbook<R, P> {
     EntryId entry,
   );
 }
+
+/// The kind of the logbook entry [DecidesActionsAndWritesToTheLogbook.writeFileGrant]
+/// writes: an allowed file action, granted to the file driver but not yet
+/// carried out. A separate program (file_driver's own design,
+/// "file-request-granted") delivers it to that trajectory's suit and
+/// writes the real outcome on the same chain; this entry carries none.
+const fileRequestGrantedKind = 'file-request-granted';
+
+/// [proposed] and [request] as [fileRequestGrantedKind]'s body. Names
+/// neither trajectory nor suit: the logbook stamps each entry with the
+/// trajectory that owns its chain, and the suit follows from that, so a
+/// second record of either here could only disagree with it.
+Object? fileRequestGrantedToJson(EntryId proposed, FileRequest request) => {
+  'proposed': proposed.hex,
+  'request': encodeFileRequest(request),
+};
 
 /// One agent's own trajectory: the line its actions are proposed on, with
 /// rules [R] that say what it may do, and places [P] that say where in a
@@ -148,6 +176,19 @@ final class Trajectory<R, P> {
     );
     await _airlock.writeDecision(decided);
     _decisions.add(decided);
+    if (decision case Allow()) {
+      final fileRequest = _fileRequestFor(reach);
+      if (fileRequest != null) {
+        // A file action takes its own path, not carriedOutBy's: the file
+        // driver runs as the suit's own user, reached only through the
+        // logbook, so this writes the grant and returns, with no result
+        // of its own (file_driver's "a grant is its own path" design).
+        await _airlock.writeFileGrant(decided, fileRequest);
+        return NothingRan(
+          'granted to the file driver; its outcome follows on the logbook',
+        );
+      }
+    }
     final Outcome<O> result;
     try {
       result = switch (decision) {
@@ -431,6 +472,20 @@ Future<Outcome<ModelReply>> _ask(
         ),
   };
 }
+
+/// [reach] as the request a file grant names, when it is a [Reads] or
+/// [Writes]; null for every other reach, which takes the ordinary
+/// carriedOutBy path instead.
+FileRequest? _fileRequestFor(Reach reach) => switch (reach) {
+  Reads(:final path, as: ReadsAs.text) => ReadFileRequest(path),
+  Reads(:final path, as: ReadsAs.bytes) => ReadFileBytesRequest(path),
+  Writes(:final file) => WriteFileRequest(file),
+  Starts() ||
+  MakesWebRequests() ||
+  FetchesFromWeb() ||
+  RepliesToOwnConversation() ||
+  CallsTheModel() => null,
+};
 
 /// [name]'s value in [headers], matched without regard to case, as HTTP
 /// header names are; null when [headers] has none, or more than one does.

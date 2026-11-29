@@ -202,6 +202,38 @@ Future<({EntryId proposed, Object? result})?> _awaitAnswer(
   return null;
 }
 
+/// Like [_propose], but for program `read` at a real [PlaceInTrajectory]
+/// place (`[0, 0, n]`), so the proposal is actually decided through
+/// [Trajectory._consider] rather than rejected for an unparseable place —
+/// task 100's own grant path needs that to be exercised.
+Future<EntryId> _proposeReadAtRealPlace(
+  LogbookWriter writer,
+  int n, {
+  Map<String, Object?>? rules,
+  String suit = 'suit-1',
+}) async {
+  final (_, assignedHash) = await _admitAndAssign(writer, rules: rules, suit: suit);
+  final proposedBody = Uint8List.fromList(
+    utf8.encode(jsonEncode({'program': 'read', 'place': [0, 0, n], 'input': 'a.txt'})),
+  );
+  await writer.write(
+    Kind.parse(ActionProposedByAgentLoop.kind)!,
+    proposedBody,
+    previous: assignedHash,
+  );
+  return EntryId.of(
+    Uint8List.fromList([
+      ...utf8.encode('${ActionProposedByAgentLoop.kind}\n${assignedHash.hex}\n'),
+      ...proposedBody,
+    ]),
+  );
+}
+
+/// Every [fileRequestGrantedKind] entry in [harness]'s logbook so far.
+List<String> _grantLines(Directory journalDir) => [
+  for (final bytes in _entries(journalDir)) utf8.decode(bytes, allowMalformed: true),
+].where((text) => text.startsWith('$fileRequestGrantedKind\n')).toList();
+
 void main() {
   late LogbookServiceHarness harness;
 
@@ -215,6 +247,7 @@ void main() {
         'airlock-decision-on-web-request',
         'outcome-of-proposed-action',
         'skipped-malformed-entry',
+        fileRequestGrantedKind,
       ],
       withReadSocket: true,
       // loop-1 must resolve to this test process's own real uid: the
@@ -272,6 +305,57 @@ void main() {
       // drivers is null): the proposal is still decided, written and
       // answered, but with nothing able to carry it out.
       expect(outcome, isA<NothingRan>());
+    },
+  );
+
+  test(
+    'an allowed read writes a file-request-granted entry, and rebuilding '
+    "answered from it stops a restart granting the same proposal twice "
+    '(task 100)',
+    () async {
+      final writer = LogbookWriter(harness.socketPath);
+      final proposedId = await _proposeReadAtRealPlace(writer, 0);
+
+      Future<void> runOnce() async {
+        final entryIndex = EntryIndex();
+        final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+          LogbookClient(harness.socketPath),
+          decide: (trajectory, reach, rules) =>
+              const Allow.withNoPaths(by: DecidedBy.rules),
+          entryOn: entryIndex.entryOn,
+        );
+        unawaited(
+          runAirlockService(
+            subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
+            airlock: airlock,
+            driversFor: (_) => const (files: null, programs: null, web: null, model: null),
+            proposalsEnabled: true,
+            entryIndex: entryIndex,
+            writeRejection: airlock.writeRejection,
+            writeLogbookEntry: airlock.writeLogbookEntry,
+            say: (_) {},
+          ),
+        );
+        // No result ever follows a grant, so there is nothing to await but
+        // the grant itself landing.
+        final deadline = DateTime.now().add(const Duration(seconds: 2));
+        while (DateTime.now().isBefore(deadline)) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          if (_grantLines(harness.journalDir).isNotEmpty) return;
+        }
+        fail('no file-request-granted entry within 2s');
+      }
+
+      await runOnce();
+      // A second run over the same backlog is a restart: answered must
+      // already count this proposal's grant, or it is decided and granted
+      // again.
+      await runOnce();
+
+      final grants = _grantLines(harness.journalDir);
+      expect(grants, hasLength(1));
+      final body = JsonObject.decode(grants.single.substring(grants.single.indexOf('{')));
+      expect(body.string('proposed'), proposedId.hex);
     },
   );
 

@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:is_airlock_api/is_airlock_api.dart';
+import 'package:is_file_request_vocabulary/is_file_request_vocabulary.dart'
+    show FileRequest;
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
 import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart'
     show ProposedRequest;
@@ -118,6 +120,32 @@ final class Airlock<R, P> implements DecidesActionsAndWritesToTheLogbook<R, P> {
         await _sleep(_backoff(attempt));
       }
     }
+  }
+
+  /// Writes [request] as a [fileRequestGrantedKind] entry extending
+  /// [decision]'s chain, and clears [decision] from [_decisionHash]: a
+  /// grant gets no [writeResult] of its own, so nothing here is left to
+  /// leak. Unlike [writeResult], a failed write is not retried — nothing
+  /// has run yet, so a restart that decides and grants again costs one
+  /// extra line, never a second file action.
+  @override
+  Future<void> writeFileGrant(
+    AirlockDecisionOnAction<P> decision,
+    FileRequest request,
+  ) async {
+    final previous = _decisionHash.remove(decision);
+    if (previous == null) {
+      throw StateError(
+        '${decision.trajectoryId}: writeFileGrant called before writeDecision',
+      );
+    }
+    await _logbook.send(
+      fileRequestGrantedKind,
+      utf8.encode(
+        jsonEncode(fileRequestGrantedToJson(decision.proposed, request)),
+      ),
+      previous: previous,
+    );
   }
 
   /// Answers [proposed], a logbook entry this package never decided

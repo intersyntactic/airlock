@@ -156,6 +156,7 @@ void main() {
       'airlock-decision-on-web-request',
       'outcome-of-proposed-action',
       'result',
+      fileRequestGrantedKind,
     ]);
   });
 
@@ -258,8 +259,12 @@ void main() {
 
   test('a run writes one decision and one result entry', () async {
     final a = airlock();
-    final run = Program.read.run<Outcome<ReadResult>>(
-      RelativePath.root,
+    // Not Program.read/write: an allowed Reads/Writes now takes the file
+    // grant path (task 100), which writes no result of its own. Executable
+    // still goes through the ordinary decide/carriedOutBy/writeResult path
+    // this test means to exercise.
+    final run = Executable(ProgramName.parse('dart')!).run<Outcome<ExecResult>>(
+      const Args([]),
       then: Done.new,
     );
 
@@ -272,6 +277,73 @@ void main() {
     // The service's own `started` entry, plus the decision and its result.
     expect((result as Intact).count, 3);
   });
+
+  test(
+    'an allowed Reads writes a file-request-granted entry extending the '
+    "decision's chain, not a result (task 100: a grant is its own path)",
+    () async {
+      final a = airlock();
+      final trajectory = path(a);
+      final proposedId = EntryId.of(utf8.encode('fake proposed for a grant'));
+
+      final received = ActionProposedByAgentLoop.read(
+        jsonEncode({'program': 'read', 'place': [0, 0, 2], 'input': 'a.txt'}),
+      );
+      final proposal = received as ActionProposedByAgentLoop;
+      await trajectory.consider(proposal, 1, proposed: proposedId);
+
+      final lines = _entries(harness.journalDir).map(utf8.decode).toList();
+      final named = lines.where(
+        (l) => l.contains('"proposed":"${proposedId.hex}"'),
+      );
+      // The grant is the only entry naming this proposal: no
+      // outcome-of-proposed-action follows it from this service.
+      expect(named, hasLength(1));
+      final grantLine = named.single;
+      expect(grantLine, startsWith('$fileRequestGrantedKind\n'));
+      final body = JsonObject.decode(
+        grantLine.substring(grantLine.indexOf('{')),
+      );
+      expect(body.string('proposed'), proposedId.hex);
+      expect(body.object('request').string('kind'), 'read');
+      expect(body.object('request').string('path'), 'a.txt');
+    },
+  );
+
+  test(
+    'a Writes grant names the written file\'s path and text, same shape '
+    'file_driver already reads',
+    () async {
+      final a = airlock();
+      final trajectory = path(a);
+      final proposedId = EntryId.of(utf8.encode('fake proposed for a write'));
+
+      final received = ActionProposedByAgentLoop.read(
+        jsonEncode({
+          'program': 'write',
+          'place': [0, 0, 3],
+          'input': {
+            'path': 'notes/b.txt',
+            'text': 'hello',
+          },
+        }),
+      );
+      final proposal = received as ActionProposedByAgentLoop;
+      await trajectory.consider(proposal, 1, proposed: proposedId);
+
+      final lines = _entries(harness.journalDir).map(utf8.decode).toList();
+      final grantLine = lines.firstWhere(
+        (l) => l.contains('"proposed":"${proposedId.hex}"'),
+      );
+      expect(grantLine, startsWith('$fileRequestGrantedKind\n'));
+      final body = JsonObject.decode(
+        grantLine.substring(grantLine.indexOf('{')),
+      );
+      expect(body.object('request').string('kind'), 'write');
+      expect(body.object('request').object('file').string('path'), 'notes/b.txt');
+      expect(body.object('request').object('file').string('text'), 'hello');
+    },
+  );
 
   test(
     'a Decided entry for a FetchesFromWeb reach names the origin and sign-in',
@@ -442,11 +514,14 @@ void main() {
       final trajectory = path(a);
       final proposedId = EntryId.of(utf8.encode('fake proposed'));
 
+      // Not 'read': an allowed Reads now takes the file grant path (task
+      // 100), which writes no outcomeOfProposedAction entry at all.
       final received = ActionProposedByAgentLoop.read(
         jsonEncode({
-          'program': 'read',
+          'program': 'start',
+          'executable': 'dart',
           'place': [0, 0, 1],
-          'input': '',
+          'input': {'args': <String>[]},
         }),
       );
       final proposal = received as ActionProposedByAgentLoop;
@@ -457,7 +532,7 @@ void main() {
         (l) => l.contains('"proposed":"${proposedId.hex}"'),
       );
       expect(resultLine, startsWith('$outcomeOfProposedActionKind\n'));
-      expect(resultLine, isNot(contains('reads')));
+      expect(resultLine, isNot(contains('starts')));
     },
   );
 

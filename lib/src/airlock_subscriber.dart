@@ -44,6 +44,7 @@ final _admittedKind = Kind.parse('event-admitted-to-mission')!;
 final _assignedKind = Kind.parse('users-assigned-to-trajectory')!;
 final _proposedKind = Kind.parse(ActionProposedByAgentLoop.kind)!;
 final _resultKind = Kind.parse(outcomeOfProposedActionKind)!;
+final _fileRequestGrantedKind = Kind.parse(fileRequestGrantedKind)!;
 final _trajectoryClosedKind = Kind.trajectoryClosed;
 
 /// Merged into [runAirlockService]'s subscription to mean "stop here":
@@ -116,6 +117,23 @@ _Assigned? _decodeAssigned(Uint8List body) {
     };
   }
   return null;
+}
+
+/// [fileRequestGrantedToJson]'s `proposed` field, read back; null when
+/// [body] is not that shape. [runAirlockService] only ever needs this one
+/// field from a grant — never its `request` — to know a proposal is
+/// already answered.
+EntryId? _decodeFileRequestGrantedProposed(Uint8List body) {
+  final Object? json;
+  try {
+    json = jsonDecode(utf8.decode(body));
+  } on FormatException {
+    return null;
+  }
+  return switch (json) {
+    {'proposed': final String proposed} => EntryId.parse(proposed),
+    _ => null,
+  };
 }
 
 /// `trajectory-closed`'s `trajectory` field, the only one [runAirlockService]
@@ -431,6 +449,14 @@ Future<void> runAirlockService({
         // in-process, with no loop waiting, has none); only ones that do
         // tell us a proposal is already answered.
         if (read != null) answered.add(read.proposed);
+
+      case Entry(:final kind, :final body) when kind == _fileRequestGrantedKind:
+        // A grant answers its proposal the same as a result does — no
+        // outcome ever follows it here, only the file grant feed's own,
+        // on a chain this service never reads — so a restart between the
+        // grant and that outcome must not decide the proposal again.
+        final proposed = _decodeFileRequestGrantedProposed(body);
+        if (proposed != null) answered.add(proposed);
 
       case Entry(:final kind, :final id, recorded: final recorded, :final body)
           when kind == _proposedKind:
