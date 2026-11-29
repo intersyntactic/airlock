@@ -36,7 +36,6 @@ export 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart';
 export 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart';
 
 export 'src/airlock.dart';
-export 'src/airlock_subscriber.dart';
 export 'src/decide_reach.dart';
 export 'src/driver_release.dart';
 export 'src/entry_index.dart';
