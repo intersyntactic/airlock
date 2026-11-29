@@ -301,9 +301,11 @@ void main() {
         answer!.result,
         (json, field) => decodeReadResult(json, field),
       );
-      // No real ReadsAndWritesFiles driver is wired tonight (every slot of
-      // drivers is null): the proposal is still decided, written and
-      // answered, but with nothing able to carry it out.
+      // _propose's own place (`1`) is not a parseable PlaceInTrajectory, so
+      // this never reaches _consider: it is answered as Rejected, the same
+      // NothingRan shape a real decide-then-carry-out would also produce
+      // with every driver slot null. What this test actually proves is
+      // that *something* answers the proposal end to end.
       expect(outcome, isA<NothingRan>());
     },
   );

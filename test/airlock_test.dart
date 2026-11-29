@@ -24,22 +24,6 @@ final _wholeSite = PathPrefix.parse('/')!;
 TrajectoryId _id(String seed) =>
     TrajectoryId.of(Uint8List.fromList(utf8.encode(seed)));
 
-/// A [ReadsAndWritesFiles] that answers every read the same way, since
-/// these tests only need a real result entry to exist, not a real file.
-final class _FakeFileDriver implements ReadsAndWritesFiles {
-  @override
-  Future<Outcome<ReadResult>> read(RelativePath path) async =>
-      const Ran(ReadMissing());
-
-  @override
-  Future<Outcome<BytesReadResult>> readBytes(RelativePath path) async =>
-      const Ran(ReadMissing());
-
-  @override
-  Future<Outcome<Wrote>> write(FileText file) async =>
-      const Ran(Wrote(replaced: false));
-}
-
 /// A [CarriesOutWebRequests] that hands every [GrantedRequest] to [onSend]
 /// and sends back whatever it returns.
 final class _FakeWebDriver implements CarriesOutWebRequests {
@@ -209,8 +193,10 @@ void main() {
         : Ran((kind: outcomeOfProposedActionKind, body: resultBody)),
   );
 
-  /// A trajectory on [a], with one [_FakeFileDriver] and one
-  /// [_FakeWebDriver] sending back [onSend].
+  /// A trajectory on [a], with one [_FakeWebDriver] sending back [onSend].
+  /// No file driver: an allowed `Reads`/`Writes` always takes the grant
+  /// path now (task 100), so `files` is never reached regardless of what
+  /// it holds.
   Trajectory<String, int> path(
     Airlock<String, int> a, {
     String rules = 'rules',
@@ -220,7 +206,7 @@ void main() {
   }) => Trajectory<String, int>(
     id: _id('conv-1'),
     drivers: (
-      files: _FakeFileDriver(),
+      files: null,
       programs: null,
       web: _FakeWebDriver(onSend ?? (request) => const NothingRan('no onSend given')),
       model: null,
@@ -292,7 +278,8 @@ void main() {
       final proposal = received as ActionProposedByAgentLoop;
       await trajectory.consider(proposal, 1, proposed: proposedId);
 
-      final lines = _entries(harness.journalDir).map(utf8.decode).toList();
+      final rawEntries = _entries(harness.journalDir);
+      final lines = rawEntries.map(utf8.decode).toList();
       final named = lines.where(
         (l) => l.contains('"proposed":"${proposedId.hex}"'),
       );
@@ -307,6 +294,14 @@ void main() {
       expect(body.string('proposed'), proposedId.hex);
       expect(body.object('request').string('kind'), 'read');
       expect(body.object('request').string('path'), 'a.txt');
+      // The grant's own `previous` line names the decision it extends,
+      // not some other tip: reading only the body (as above) can't catch
+      // a grant chained to the wrong entry.
+      final decisionIndex = lines.indexWhere(
+        (l) => l.startsWith('${AirlockDecisionOnAction.kind}\n'),
+      );
+      final decisionHash = ObjectId.of(rawEntries[decisionIndex]);
+      expect(grantLine.split('\n')[1], decisionHash.hex);
     },
   );
 
@@ -331,7 +326,8 @@ void main() {
       final proposal = received as ActionProposedByAgentLoop;
       await trajectory.consider(proposal, 1, proposed: proposedId);
 
-      final lines = _entries(harness.journalDir).map(utf8.decode).toList();
+      final rawEntries = _entries(harness.journalDir);
+      final lines = rawEntries.map(utf8.decode).toList();
       final grantLine = lines.firstWhere(
         (l) => l.contains('"proposed":"${proposedId.hex}"'),
       );
@@ -342,6 +338,11 @@ void main() {
       expect(body.object('request').string('kind'), 'write');
       expect(body.object('request').object('file').string('path'), 'notes/b.txt');
       expect(body.object('request').object('file').string('text'), 'hello');
+      final decisionIndex = lines.indexWhere(
+        (l) => l.startsWith('${AirlockDecisionOnAction.kind}\n'),
+      );
+      final decisionHash = ObjectId.of(rawEntries[decisionIndex]);
+      expect(grantLine.split('\n')[1], decisionHash.hex);
     },
   );
 
