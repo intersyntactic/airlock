@@ -310,52 +310,86 @@ void main() {
 
   test(
     'an allowed read writes a file-request-granted entry, and rebuilding '
-    "answered from it stops a restart granting the same proposal twice "
+    "answered from it stops a restart deciding the same proposal twice "
     '(task 100)',
     () async {
       final writer = LogbookWriter(harness.socketPath);
       final proposedId = await _proposeReadAtRealPlace(writer, 0);
+      // Counts decide() calls, not journal entries: a re-decide of this
+      // exact proposal writes byte-identical decision/grant bodies, which
+      // the logbook's content-addressed store answers as AlreadyRecorded
+      // rather than a new entry — so counting entries after a restart
+      // cannot tell "answered skipped the re-decide" from "re-decided, but
+      // the write deduped" (caught in review: Noether named this exact gap
+      // after the first fix for the test's race had already landed).
+      // Whether decide() ran again is the one signal neither dedup nor
+      // retiming can mask.
+      var decided = 0;
 
+      // A true restart, not two services racing: each run is caught up on
+      // the whole backlog, given a moment past that to act on anything it
+      // decided to do, and drained to a stop before the next run starts —
+      // so the second run's count is of what THAT run did, not a poll an
+      // already-finished first run could satisfy alone.
       Future<void> runOnce() async {
         final entryIndex = EntryIndex();
         final airlock = Airlock<FlightRules, PlaceInTrajectory>(
           LogbookClient(harness.socketPath),
-          decide: (trajectory, reach, rules) =>
-              const Allow.withNoPaths(by: DecidedBy.rules),
+          decide: (trajectory, reach, rules) {
+            decided++;
+            return const Allow.withNoPaths(by: DecidedBy.rules);
+          },
           entryOn: entryIndex.entryOn,
         );
-        unawaited(
-          runAirlockService(
-            subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
-            airlock: airlock,
-            driversFor: (_) => const (files: null, programs: null, web: null, model: null),
-            proposalsEnabled: true,
-            entryIndex: entryIndex,
-            writeRejection: airlock.writeRejection,
-            writeLogbookEntry: airlock.writeLogbookEntry,
-            say: (_) {},
-          ),
+        final caughtUp = Completer<void>();
+        final drain = StreamController<void>();
+        final serviceDone = runAirlockService(
+          subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
+          airlock: airlock,
+          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
+          proposalsEnabled: true,
+          entryIndex: entryIndex,
+          writeRejection: airlock.writeRejection,
+          writeLogbookEntry: airlock.writeLogbookEntry,
+          say: (line) {
+            if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
+              caughtUp.complete();
+            }
+          },
+          drainOn: drain.stream,
+        );
+        await caughtUp.future.timeout(
+          const Duration(seconds: 2),
+          onTimeout: () => fail('service never reported caught up'),
         );
         // No result ever follows a grant, so there is nothing to await but
-        // the grant itself landing.
-        final deadline = DateTime.now().add(const Duration(seconds: 2));
-        while (DateTime.now().isBefore(deadline)) {
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-          if (_grantLines(harness.journalDir).isNotEmpty) return;
-        }
-        fail('no file-request-granted entry within 2s');
+        // a moment for a (buggy) re-decide to land before draining.
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        drain.add(null);
+        await drain.close();
+        await serviceDone.timeout(
+          const Duration(seconds: 2),
+          onTimeout: () => fail('service did not drain to a stop'),
+        );
       }
 
       await runOnce();
-      // A second run over the same backlog is a restart: answered must
-      // already count this proposal's grant, or it is decided and granted
-      // again.
-      await runOnce();
-
+      expect(decided, 1);
       final grants = _grantLines(harness.journalDir);
       expect(grants, hasLength(1));
       final body = JsonObject.decode(grants.single.substring(grants.single.indexOf('{')));
       expect(body.string('proposed'), proposedId.hex);
+
+      // A second run over the same backlog is a restart: answered must
+      // already count this proposal's grant, or decide() runs again. The
+      // first run has fully drained before this one starts.
+      await runOnce();
+      expect(
+        decided,
+        1,
+        reason: 'answered must stop a restart from deciding the same '
+            'proposal again',
+      );
     },
   );
 

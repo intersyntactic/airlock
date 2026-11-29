@@ -146,7 +146,9 @@ final class Trajectory<R, P> {
   Stream<AirlockDecisionOnAction<P>> get decisions => _decisions.stream;
 
   /// Each action's result, or why it was refused, once the logbook has kept
-  /// it, with the decision it follows.
+  /// it, with the decision it follows. An allowed [Reads] or [Writes] never
+  /// appears here: its decision is granted to the file driver instead, and
+  /// [decisions] is the only stream that sees it.
   Stream<({AirlockDecisionOnAction<P> decision, Outcome<Object?> result})>
   get results => _results.stream;
 

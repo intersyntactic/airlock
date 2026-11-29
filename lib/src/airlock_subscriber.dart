@@ -450,13 +450,20 @@ Future<void> runAirlockService({
         // tell us a proposal is already answered.
         if (read != null) answered.add(read.proposed);
 
-      case Entry(:final kind, :final body) when kind == _fileRequestGrantedKind:
+      case Entry(:final kind, :final id, :final body)
+          when kind == _fileRequestGrantedKind:
         // A grant answers its proposal the same as a result does — no
         // outcome ever follows it here, only the file grant feed's own,
         // on a chain this service never reads — so a restart between the
         // grant and that outcome must not decide the proposal again.
         final proposed = _decodeFileRequestGrantedProposed(body);
-        if (proposed != null) answered.add(proposed);
+        if (proposed == null) {
+          final line = '${id.hex}: not a file-request-granted entry';
+          say(line);
+          await writeLogbookEntry(line);
+          break;
+        }
+        answered.add(proposed);
 
       case Entry(:final kind, :final id, recorded: final recorded, :final body)
           when kind == _proposedKind:
