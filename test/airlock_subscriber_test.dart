@@ -696,6 +696,50 @@ void main() {
   );
 
   test(
+    'an outcome-of-proposed-action entry with invalid UTF-8 bytes is '
+    'skipped, not crashed: a loop user may write any bytes under its own '
+    'kinds, and utf8.decode throws on them before '
+    'readOutcomeOfProposedAction ever sees the JSON',
+    () async {
+      final malformedResult = _fakeEntry(
+        outcomeOfProposedActionKind,
+        null,
+        Uint8List.fromList([0xFF, 0xFE, 0x00]),
+      );
+
+      final entryIndex = EntryIndex();
+      final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+        LogbookClient(harness.socketPath),
+        decide: (trajectory, reach, rules) =>
+            const Allow.withNoPaths(by: DecidedBy.rules),
+        entryOn: entryIndex.entryOn,
+      );
+
+      unawaited(
+        runAirlockService(
+          subscribe: () async* {
+            yield malformedResult;
+            yield* LogbookReader(harness.readSocketPath!).subscribe();
+          },
+          airlock: airlock,
+          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
+          proposalsEnabled: true,
+          entryIndex: entryIndex,
+          writeRejection: airlock.writeRejection,
+          writeLogbookEntry: airlock.writeLogbookEntry,
+          say: (_) {},
+        ),
+      );
+
+      // A well-formed trajectory proposed afterward still gets answered —
+      // proof the invalid-UTF-8 result entry didn't crash the run loop.
+      final proposedId = await _propose(LogbookWriter(harness.socketPath));
+      final answer = await _awaitAnswer(harness, proposedId);
+      expect(answer, isNotNull, reason: 'service died on the malformed result');
+    },
+  );
+
+  test(
     'passes a trajectory\'s own replyEndpoint from its admitted entry to '
     'onTrajectoryStarted (infra task 215: the replyEndpoint:null gap)',
     () async {

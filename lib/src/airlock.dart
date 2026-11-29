@@ -557,6 +557,11 @@ Future<void> runAirlockService({
     // not just the kinds this service has a case for — is findable by
     // EntryId for recordedOn. Its trajectory is the service's own stamp
     // (is_logbook 0.5.0, is_logbook_client 0.4.0), not walked here.
+    // allowMalformed: a loop user may write any bytes under its own kinds,
+    // including invalid UTF-8; indexing must not throw on them, since this
+    // runs for every entry before any kind-specific handling gets a chance
+    // to refuse one cleanly. Whoever later reads this body back as JSON
+    // still refuses it on its own, the same as any other malformed body.
     if (item case Entry(
       :final id,
       :final trajectory,
@@ -567,7 +572,7 @@ Future<void> runAirlockService({
         id,
         trajectory: trajectory,
         kind: kind.toString(),
-        body: utf8.decode(body),
+        body: utf8.decode(body, allowMalformed: true),
       );
     }
     switch (item) {
@@ -649,7 +654,16 @@ Future<void> runAirlockService({
         );
 
       case Entry(:final kind, :final body) when kind == _resultKind:
-        final read = readOutcomeOfProposedAction(utf8.decode(body));
+        final ({EntryId proposed, Object? result})? read;
+        try {
+          read = readOutcomeOfProposedAction(utf8.decode(body));
+        } on FormatException {
+          // A loop user may write any bytes under its own kinds; not every
+          // result entry answers a proposal either way, so this is the
+          // same "nothing to add" outcome as a shape readOutcomeOfProposedAction
+          // itself already refuses.
+          break;
+        }
         // Not every result entry answers a proposal (an action proposed
         // in-process, with no loop waiting, has none); only ones that do
         // tell us a proposal is already answered.
