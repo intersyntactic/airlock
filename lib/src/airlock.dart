@@ -450,7 +450,20 @@ Future<void> runAirlockService({
       awaitingTrajectory.putIfAbsent(entry.trajectory, () => []).add(entry);
       return;
     }
-    switch (ActionProposedByAgentLoop.read(utf8.decode(entry.body))) {
+    final String decoded;
+    try {
+      decoded = utf8.decode(entry.body);
+    } on FormatException catch (e) {
+      // A loop user may write any bytes under its own kind; invalid UTF-8
+      // is the same "proposal unreadable" outcome ActionProposedByAgentLoop
+      // .read's own Rejected case already answers below, just caught one
+      // decode step earlier than that case can reach.
+      final why = 'body is not valid UTF-8: ${e.message}';
+      say('${entry.id.hex}: proposal unreadable: $why');
+      await writeRejection(entry.id, why);
+      return;
+    }
+    switch (ActionProposedByAgentLoop.read(decoded)) {
       case final ActionProposedByAgentLoop proposal:
         await trajectory.consider(proposal, proposal.place, proposed: entry.id);
       case Rejected(:final why):
@@ -509,17 +522,48 @@ Future<void> runAirlockService({
     // not just the kinds this service has a case for — is findable by
     // EntryId for recordedOn. Its trajectory is the service's own stamp
     // (is_logbook 0.5.0, is_logbook_client 0.4.0), not walked here.
+    //
+    // A loop user may write any bytes under its own kinds, including
+    // invalid UTF-8, and this runs for every entry before any
+    // kind-specific handling gets a chance to refuse one cleanly.
+    // allowMalformed would avoid the throw, but it replaces each bad byte
+    // with U+FFFD and keeps going — a body whose JSON shape survives that
+    // (an invalid byte inside an otherwise well-formed string value) would
+    // then decode successfully with silently corrupted content, not get
+    // refused the way every other malformed entry here is. Skipping the
+    // index entirely on a decode failure keeps that same fail-closed
+    // shape: unindexed, this entry answers NothingRan to any lookup, the
+    // same as one truly absent, never a lie that it parsed.
     if (item case Entry(
       :final id,
       :final trajectory,
       :final kind,
       :final body,
     )) {
+      String decoded;
+      try {
+        decoded = utf8.decode(body);
+      } on FormatException {
+        // Indexed anyway, with an empty body: trajectory/kind are the
+        // service's own stamp and this entry's own header, neither of
+        // which utf8.decode's failure says anything about, so ownership
+        // and liveness lookups (entryIndex.trajectoryOf) must still see
+        // this entry — skipping the index entirely made a malformed
+        // *proposed* entry read as "on no live trajectory" instead of
+        // reaching consider()'s own rejection, which answers the loop
+        // waiting on it. An empty body still refuses cleanly wherever a
+        // kind-specific decoder reads it back as JSON (jsonDecode('')
+        // throws), so nothing downstream can mistake it for real content.
+        final line = '${id.hex}: body is not valid UTF-8';
+        say(line);
+        await writeLogbookEntry(line);
+        decoded = '';
+      }
       entryIndex.add(
         id,
         trajectory: trajectory,
         kind: kind.toString(),
-        body: utf8.decode(body),
+        body: decoded,
       );
     }
     switch (item) {
@@ -601,7 +645,16 @@ Future<void> runAirlockService({
         );
 
       case Entry(:final kind, :final body) when kind == _resultKind:
-        final read = readOutcomeOfProposedAction(utf8.decode(body));
+        final ({EntryId proposed, Object? result})? read;
+        try {
+          read = readOutcomeOfProposedAction(utf8.decode(body));
+        } on FormatException {
+          // A loop user may write any bytes under its own kinds; not every
+          // result entry answers a proposal either way, so this is the
+          // same "nothing to add" outcome as a shape readOutcomeOfProposedAction
+          // itself already refuses.
+          break;
+        }
         // Not every result entry answers a proposal (an action proposed
         // in-process, with no loop waiting, has none); only ones that do
         // tell us a proposal is already answered.
