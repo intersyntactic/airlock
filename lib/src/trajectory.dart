@@ -81,9 +81,13 @@ abstract interface class DecidesActionsAndWritesToTheLogbook<R, P> {
 const fileRequestGrantedKind = 'file-request-granted';
 
 /// [proposed] and [request] as [fileRequestGrantedKind]'s body. Names
-/// neither trajectory nor suit: the logbook stamps each entry with the
-/// trajectory that owns its chain, and the suit follows from that, so a
-/// second record of either here could only disagree with it.
+/// neither trajectory nor suit: the grant extends the decision's own
+/// fresh chain, which no trajectory owns (a trajectory's chain takes
+/// entries only from its loop user, so the decision cannot attach), and
+/// `Entry.trajectory` is therefore null for it. The file grant feed
+/// (file_driver's own design, "a grant has no trajectory stamp") finds a
+/// grant's trajectory through [proposed] instead, the same way
+/// loop-launcher's `TrajectoryRouter` routes an outcome.
 Object? fileRequestGrantedToJson(EntryId proposed, FileRequest request) => {
   'proposed': proposed.hex,
   'request': encodeFileRequest(request),
