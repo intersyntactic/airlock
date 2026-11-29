@@ -557,23 +557,40 @@ Future<void> runAirlockService({
     // not just the kinds this service has a case for — is findable by
     // EntryId for recordedOn. Its trajectory is the service's own stamp
     // (is_logbook 0.5.0, is_logbook_client 0.4.0), not walked here.
-    // allowMalformed: a loop user may write any bytes under its own kinds,
-    // including invalid UTF-8; indexing must not throw on them, since this
-    // runs for every entry before any kind-specific handling gets a chance
-    // to refuse one cleanly. Whoever later reads this body back as JSON
-    // still refuses it on its own, the same as any other malformed body.
+    //
+    // A loop user may write any bytes under its own kinds, including
+    // invalid UTF-8, and this runs for every entry before any
+    // kind-specific handling gets a chance to refuse one cleanly.
+    // allowMalformed would avoid the throw, but it replaces each bad byte
+    // with U+FFFD and keeps going — a body whose JSON shape survives that
+    // (an invalid byte inside an otherwise well-formed string value) would
+    // then decode successfully with silently corrupted content, not get
+    // refused the way every other malformed body here is. Skipping the
+    // index entirely on a decode failure keeps that same fail-closed
+    // shape: unindexed, this entry answers NothingRan to anything that
+    // looks it up, same as one truly absent, never a lie that it parsed.
     if (item case Entry(
       :final id,
       :final trajectory,
       :final kind,
       :final body,
     )) {
-      entryIndex.add(
-        id,
-        trajectory: trajectory,
-        kind: kind.toString(),
-        body: utf8.decode(body, allowMalformed: true),
-      );
+      String? decoded;
+      try {
+        decoded = utf8.decode(body);
+      } on FormatException {
+        final line = '${id.hex}: body is not valid UTF-8, not indexed';
+        say(line);
+        await writeLogbookEntry(line);
+      }
+      if (decoded != null) {
+        entryIndex.add(
+          id,
+          trajectory: trajectory,
+          kind: kind.toString(),
+          body: decoded,
+        );
+      }
     }
     switch (item) {
       case CaughtUp():

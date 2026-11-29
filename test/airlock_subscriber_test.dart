@@ -701,10 +701,15 @@ void main() {
     'kinds, and utf8.decode throws on them before '
     'readOutcomeOfProposedAction ever sees the JSON',
     () async {
+      // Given a non-null trajectory stamp so the later trajectoryOf check
+      // can tell "not indexed" (null) apart from "indexed, with a null
+      // trajectory" (also null) — _fakeEntry's own default would collapse
+      // that distinction and let the check pass either way.
       final malformedResult = _fakeEntry(
         outcomeOfProposedActionKind,
         null,
         Uint8List.fromList([0xFF, 0xFE, 0x00]),
+        trajectory: TrajectoryId.of(utf8.encode('fake trajectory for malformed result')),
       );
 
       final entryIndex = EntryIndex();
@@ -736,6 +741,14 @@ void main() {
       final proposedId = await _propose(LogbookWriter(harness.socketPath));
       final answer = await _awaitAnswer(harness, proposedId);
       expect(answer, isNotNull, reason: 'service died on the malformed result');
+
+      // Not indexed, not silently rewritten: a body entryIndex can't decode
+      // stays unfindable (NothingRan to any lookup) rather than succeeding
+      // with each bad byte replaced by U+FFFD — which, for a byte sitting
+      // inside an otherwise well-formed JSON string, would decode to valid
+      // JSON with silently corrupted content instead of being refused the
+      // way every other malformed entry here is (Carnot's catch, round 3).
+      expect(entryIndex.trajectoryOf(malformedResult.id), isNull);
     },
   );
 
