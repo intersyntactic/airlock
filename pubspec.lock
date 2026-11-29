@@ -181,18 +181,18 @@ packages:
     dependency: "direct main"
     description:
       name: is_conversation_vocabulary
-      sha256: "743fa993dc7b7194a507dec64c2df3b8e025243272776b21af5c55736db3f445"
+      sha256: "776cec3cc71e7a5b330ebb613d402db28dbda54c30617d93f1bcd34d79dfab6b"
       url: "https://pub.dev"
     source: hosted
-    version: "0.2.0"
+    version: "0.2.1"
   is_docking_station_api:
     dependency: "direct main"
     description:
       name: is_docking_station_api
-      sha256: "6519c58dd709aec71c76c0317623bf01a188ec84fc127563c0da09163d757436"
+      sha256: "230b8c96e103b45963187f2c922a4860d1d94348b69300e0da9896ca0d702b45"
       url: "https://pub.dev"
     source: hosted
-    version: "0.11.0"
+    version: "0.12.0"
   is_file_request_vocabulary:
     dependency: "direct main"
     description:
