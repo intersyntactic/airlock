@@ -351,11 +351,15 @@ void main() {
   group('decideReach: other reaches', () {
     test(
       'Reads/Writes are denied outright: no file driver to carry them out '
-      'yet (issue #65, J4)',
+      'yet (issue #65, J4), with no rule actually consulted — this reason '
+      'and attribution are what agent_loop reads off the logbook, so a '
+      'bare isA<Deny>() would pass just as well for an unrelated denial',
       () {
         final rules = _rules();
         final reads = decideReach(_trajectory, Reads(RelativePath.root), rules);
         expect(reads, isA<Deny>());
+        expect((reads as Deny).why, 'no file driver on this machine');
+        expect(reads.by, DecidedBy.rules);
 
         final writes = decideReach(
           _trajectory,
@@ -363,6 +367,8 @@ void main() {
           rules,
         );
         expect(writes, isA<Deny>());
+        expect((writes as Deny).why, 'no file driver on this machine');
+        expect(writes.by, DecidedBy.rules);
       },
     );
 
