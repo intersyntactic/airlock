@@ -105,7 +105,17 @@ Future<(EntryId, TrajectoryId, MissionId)> _propose(
   final proposedBody = Uint8List.fromList(
     // [turn, intent, action]: the one PlaceInTrajectory shape this test
     // can build without its library-private wire tags for the other two.
-    utf8.encode(jsonEncode({'program': 'read', 'place': [0, 0, 0], 'input': seed})),
+    // Not 'read': an allowed Reads now takes the file grant path (task
+    // 100), which writes no outcomeOfProposedAction entry for _awaitAnswer
+    // to find.
+    utf8.encode(
+      jsonEncode({
+        'program': 'start',
+        'executable': 'dart',
+        'place': [0, 0, 0],
+        'input': {'args': [seed]},
+      }),
+    ),
   );
   await writer.write(
     Kind.parse(ActionProposedByAgentLoop.kind)!,

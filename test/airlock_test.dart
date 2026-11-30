@@ -24,22 +24,6 @@ final _wholeSite = PathPrefix.parse('/')!;
 TrajectoryId _id(String seed) =>
     TrajectoryId.of(Uint8List.fromList(utf8.encode(seed)));
 
-/// A [ReadsAndWritesFiles] that answers every read the same way, since
-/// these tests only need a real result entry to exist, not a real file.
-final class _FakeFileDriver implements ReadsAndWritesFiles {
-  @override
-  Future<Outcome<ReadResult>> read(RelativePath path) async =>
-      const Ran(ReadMissing());
-
-  @override
-  Future<Outcome<BytesReadResult>> readBytes(RelativePath path) async =>
-      const Ran(ReadMissing());
-
-  @override
-  Future<Outcome<Wrote>> write(FileText file) async =>
-      const Ran(Wrote(replaced: false));
-}
-
 /// A [CarriesOutWebRequests] that hands every [GrantedRequest] to [onSend]
 /// and sends back whatever it returns.
 final class _FakeWebDriver implements CarriesOutWebRequests {
@@ -156,6 +140,7 @@ void main() {
       'airlock-decision-on-web-request',
       'outcome-of-proposed-action',
       'result',
+      fileRequestGrantedKind,
     ]);
   });
 
@@ -208,8 +193,10 @@ void main() {
         : Ran((kind: outcomeOfProposedActionKind, body: resultBody)),
   );
 
-  /// A trajectory on [a], with one [_FakeFileDriver] and one
-  /// [_FakeWebDriver] sending back [onSend].
+  /// A trajectory on [a], with one [_FakeWebDriver] sending back [onSend].
+  /// No file driver: an allowed `Reads`/`Writes` always takes the grant
+  /// path now (task 100), so `files` is never reached regardless of what
+  /// it holds.
   Trajectory<String, int> path(
     Airlock<String, int> a, {
     String rules = 'rules',
@@ -219,7 +206,7 @@ void main() {
   }) => Trajectory<String, int>(
     id: _id('conv-1'),
     drivers: (
-      files: _FakeFileDriver(),
+      files: null,
       programs: null,
       web: _FakeWebDriver(onSend ?? (request) => const NothingRan('no onSend given')),
       model: null,
@@ -258,8 +245,12 @@ void main() {
 
   test('a run writes one decision and one result entry', () async {
     final a = airlock();
-    final run = Program.read.run<Outcome<ReadResult>>(
-      RelativePath.root,
+    // Not Program.read/write: an allowed Reads/Writes now takes the file
+    // grant path (task 100), which writes no result of its own. Executable
+    // still goes through the ordinary decide/carriedOutBy/writeResult path
+    // this test means to exercise.
+    final run = Executable(ProgramName.parse('dart')!).run<Outcome<ExecResult>>(
+      const Args([]),
       then: Done.new,
     );
 
@@ -272,6 +263,88 @@ void main() {
     // The service's own `started` entry, plus the decision and its result.
     expect((result as Intact).count, 3);
   });
+
+  test(
+    'an allowed Reads writes a file-request-granted entry extending the '
+    "decision's chain, not a result (task 100: a grant is its own path)",
+    () async {
+      final a = airlock();
+      final trajectory = path(a);
+      final proposedId = EntryId.of(utf8.encode('fake proposed for a grant'));
+
+      final received = ActionProposedByAgentLoop.read(
+        jsonEncode({'program': 'read', 'place': [0, 0, 2], 'input': 'a.txt'}),
+      );
+      final proposal = received as ActionProposedByAgentLoop;
+      await trajectory.consider(proposal, 1, proposed: proposedId);
+
+      final rawEntries = _entries(harness.journalDir);
+      final lines = rawEntries.map(utf8.decode).toList();
+      final named = lines.where(
+        (l) => l.contains('"proposed":"${proposedId.hex}"'),
+      );
+      // The grant is the only entry naming this proposal: no
+      // outcome-of-proposed-action follows it from this service.
+      expect(named, hasLength(1));
+      final grantLine = named.single;
+      expect(grantLine, startsWith('$fileRequestGrantedKind\n'));
+      final body = JsonObject.decode(
+        grantLine.substring(grantLine.indexOf('{')),
+      );
+      expect(body.string('proposed'), proposedId.hex);
+      expect(body.object('request').string('kind'), 'read');
+      expect(body.object('request').string('path'), 'a.txt');
+      // The grant's own `previous` line names the decision it extends,
+      // not some other tip: reading only the body (as above) can't catch
+      // a grant chained to the wrong entry.
+      final decisionIndex = lines.indexWhere(
+        (l) => l.startsWith('${AirlockDecisionOnAction.kind}\n'),
+      );
+      final decisionHash = ObjectId.of(rawEntries[decisionIndex]);
+      expect(grantLine.split('\n')[1], decisionHash.hex);
+    },
+  );
+
+  test(
+    'a Writes grant names the written file\'s path and text, same shape '
+    'file_driver already reads',
+    () async {
+      final a = airlock();
+      final trajectory = path(a);
+      final proposedId = EntryId.of(utf8.encode('fake proposed for a write'));
+
+      final received = ActionProposedByAgentLoop.read(
+        jsonEncode({
+          'program': 'write',
+          'place': [0, 0, 3],
+          'input': {
+            'path': 'notes/b.txt',
+            'text': 'hello',
+          },
+        }),
+      );
+      final proposal = received as ActionProposedByAgentLoop;
+      await trajectory.consider(proposal, 1, proposed: proposedId);
+
+      final rawEntries = _entries(harness.journalDir);
+      final lines = rawEntries.map(utf8.decode).toList();
+      final grantLine = lines.firstWhere(
+        (l) => l.contains('"proposed":"${proposedId.hex}"'),
+      );
+      expect(grantLine, startsWith('$fileRequestGrantedKind\n'));
+      final body = JsonObject.decode(
+        grantLine.substring(grantLine.indexOf('{')),
+      );
+      expect(body.object('request').string('kind'), 'write');
+      expect(body.object('request').object('file').string('path'), 'notes/b.txt');
+      expect(body.object('request').object('file').string('text'), 'hello');
+      final decisionIndex = lines.indexWhere(
+        (l) => l.startsWith('${AirlockDecisionOnAction.kind}\n'),
+      );
+      final decisionHash = ObjectId.of(rawEntries[decisionIndex]);
+      expect(grantLine.split('\n')[1], decisionHash.hex);
+    },
+  );
 
   test(
     'a Decided entry for a FetchesFromWeb reach names the origin and sign-in',
@@ -442,11 +515,14 @@ void main() {
       final trajectory = path(a);
       final proposedId = EntryId.of(utf8.encode('fake proposed'));
 
+      // Not 'read': an allowed Reads now takes the file grant path (task
+      // 100), which writes no outcomeOfProposedAction entry at all.
       final received = ActionProposedByAgentLoop.read(
         jsonEncode({
-          'program': 'read',
+          'program': 'start',
+          'executable': 'dart',
           'place': [0, 0, 1],
-          'input': '',
+          'input': {'args': <String>[]},
         }),
       );
       final proposal = received as ActionProposedByAgentLoop;
@@ -457,7 +533,7 @@ void main() {
         (l) => l.contains('"proposed":"${proposedId.hex}"'),
       );
       expect(resultLine, startsWith('$outcomeOfProposedActionKind\n'));
-      expect(resultLine, isNot(contains('reads')));
+      expect(resultLine, isNot(contains('starts')));
     },
   );
 

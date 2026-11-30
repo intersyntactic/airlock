@@ -13,6 +13,8 @@ import 'package:is_docking_station_api/path_start.dart'
         EntryStartsNoTrajectory,
         UnreadableTrajectoryEntry,
         readTrajectoryStart;
+import 'package:is_file_request_vocabulary/is_file_request_vocabulary.dart'
+    show FileRequest;
 import 'package:is_flight_rules/is_flight_rules.dart';
 import 'package:is_logbook_client/is_logbook_client.dart'
     show CaughtUp, Entry, Kind, ObjectId, Subscribed;
@@ -136,6 +138,32 @@ final class Airlock<R, P> implements DecidesActionsAndWritesToTheLogbook<R, P> {
     }
   }
 
+  /// Writes [request] as a [fileRequestGrantedKind] entry extending
+  /// [decision]'s chain, and clears [decision] from [_decisionHash]: a
+  /// grant gets no [writeResult] of its own, so nothing here is left to
+  /// leak. Unlike [writeResult], a failed write is not retried — nothing
+  /// has run yet, so a restart that decides and grants again costs one
+  /// extra line, never a second file action.
+  @override
+  Future<void> writeFileGrant(
+    AirlockDecisionOnAction<P> decision,
+    FileRequest request,
+  ) async {
+    final previous = _decisionHash.remove(decision);
+    if (previous == null) {
+      throw StateError(
+        '${decision.trajectoryId}: writeFileGrant called before writeDecision',
+      );
+    }
+    await _logbook.send(
+      fileRequestGrantedKind,
+      utf8.encode(
+        jsonEncode(fileRequestGrantedToJson(decision.proposed, request)),
+      ),
+      previous: previous,
+    );
+  }
+
   /// Answers [proposed], a logbook entry this package never decided
   /// because it did not read as a proposal at all, with [why]: the same
   /// [outcomeOfProposedActionKind] shape [writeResult] writes for a
@@ -205,6 +233,7 @@ final _admittedKind = Kind.parse('event-admitted-to-mission')!;
 final _assignedKind = Kind.parse('users-assigned-to-trajectory')!;
 final _proposedKind = Kind.parse(ActionProposedByAgentLoop.kind)!;
 final _resultKind = Kind.parse(outcomeOfProposedActionKind)!;
+final _fileRequestGrantedKind = Kind.parse(fileRequestGrantedKind)!;
 final _trajectoryClosedKind = Kind.trajectoryClosed;
 
 /// Merged into [runAirlockService]'s subscription to mean "stop here":
@@ -279,6 +308,23 @@ _Assigned? _decodeAssigned(Uint8List body) {
   return null;
 }
 
+/// [fileRequestGrantedToJson]'s `proposed` field, read back; null when
+/// [body] is not that shape. [runAirlockService] only ever needs this one
+/// field from a grant — never its `request` — to know a proposal is
+/// already answered.
+EntryId? _decodeFileRequestGrantedProposed(Uint8List body) {
+  final Object? json;
+  try {
+    json = jsonDecode(utf8.decode(body));
+  } on FormatException {
+    return null;
+  }
+  return switch (json) {
+    {'proposed': final String proposed} => EntryId.parse(proposed),
+    _ => null,
+  };
+}
+
 /// `trajectory-closed`'s `trajectory` field, the only one [runAirlockService]
 /// reads: `is_docking_station_api`'s two cases (closed because a person
 /// asked, closed by an operator) otherwise differ in shape, so nothing here
@@ -348,7 +394,9 @@ final class _Buffered {
 /// driver and the model driver (`AsksTheModel`) are the same for every
 /// trajectory, but the program driver is suit-specific (one
 /// `program-open@`/`program-contained@` process per suit, on its own
-/// socket); no file driver yet (task 100's own design).
+/// socket); the `files` slot stays `null` always — an allowed file action
+/// is granted to a separate program instead of running through a driver
+/// here (see the grant case below).
 ///
 /// Nothing is decided until the backlog has fully arrived ([CaughtUp]):
 /// every `proposed` entry found before then is held in [_Buffered] rather
@@ -530,10 +578,17 @@ Future<void> runAirlockService({
     // with U+FFFD and keeps going — a body whose JSON shape survives that
     // (an invalid byte inside an otherwise well-formed string value) would
     // then decode successfully with silently corrupted content, not get
-    // refused the way every other malformed entry here is. Skipping the
-    // index entirely on a decode failure keeps that same fail-closed
-    // shape: unindexed, this entry answers NothingRan to any lookup, the
-    // same as one truly absent, never a lie that it parsed.
+    // refused the way every other malformed entry here is. An entry whose
+    // body can't be decoded is still indexed, with an empty body:
+    // trajectory/kind are the service's own stamp and this entry's own
+    // header, neither of which utf8.decode's failure says anything about,
+    // so ownership and liveness lookups (entryIndex.trajectoryOf) must
+    // still see this entry — skipping the index entirely made a malformed
+    // *proposed* entry read as "on no live trajectory" instead of
+    // reaching consider()'s own rejection, which answers the loop waiting
+    // on it. An empty body still refuses cleanly wherever a kind-specific
+    // decoder reads it back as JSON (jsonDecode('') throws), so nothing
+    // downstream can mistake it for real content.
     if (item case Entry(
       :final id,
       :final trajectory,
@@ -544,16 +599,6 @@ Future<void> runAirlockService({
       try {
         decoded = utf8.decode(body);
       } on FormatException {
-        // Indexed anyway, with an empty body: trajectory/kind are the
-        // service's own stamp and this entry's own header, neither of
-        // which utf8.decode's failure says anything about, so ownership
-        // and liveness lookups (entryIndex.trajectoryOf) must still see
-        // this entry — skipping the index entirely made a malformed
-        // *proposed* entry read as "on no live trajectory" instead of
-        // reaching consider()'s own rejection, which answers the loop
-        // waiting on it. An empty body still refuses cleanly wherever a
-        // kind-specific decoder reads it back as JSON (jsonDecode('')
-        // throws), so nothing downstream can mistake it for real content.
         final line = '${id.hex}: body is not valid UTF-8';
         say(line);
         await writeLogbookEntry(line);
@@ -659,6 +704,21 @@ Future<void> runAirlockService({
         // in-process, with no loop waiting, has none); only ones that do
         // tell us a proposal is already answered.
         if (read != null) answered.add(read.proposed);
+
+      case Entry(:final kind, :final id, :final body)
+          when kind == _fileRequestGrantedKind:
+        // A grant answers its proposal the same as a result does — no
+        // outcome ever follows it here, only the file grant feed's own,
+        // on a chain this service never reads — so a restart between the
+        // grant and that outcome must not decide the proposal again.
+        final proposed = _decodeFileRequestGrantedProposed(body);
+        if (proposed == null) {
+          final line = '${id.hex}: not a file-request-granted entry';
+          say(line);
+          await writeLogbookEntry(line);
+          break;
+        }
+        answered.add(proposed);
 
       case Entry(:final kind, :final id, recorded: final recorded, :final body)
           when kind == _proposedKind:
