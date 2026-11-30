@@ -202,6 +202,38 @@ Future<({EntryId proposed, Object? result})?> _awaitAnswer(
   return null;
 }
 
+/// Like [_propose], but for program `read` at a real [PlaceInTrajectory]
+/// place (`[0, 0, n]`), so the proposal is actually decided through
+/// [Trajectory._consider] rather than rejected for an unparseable place —
+/// task 100's own grant path needs that to be exercised.
+Future<EntryId> _proposeReadAtRealPlace(
+  LogbookWriter writer,
+  int n, {
+  Map<String, Object?>? rules,
+  String suit = 'suit-1',
+}) async {
+  final (_, assignedHash) = await _admitAndAssign(writer, rules: rules, suit: suit);
+  final proposedBody = Uint8List.fromList(
+    utf8.encode(jsonEncode({'program': 'read', 'place': [0, 0, n], 'input': 'a.txt'})),
+  );
+  await writer.write(
+    Kind.parse(ActionProposedByAgentLoop.kind)!,
+    proposedBody,
+    previous: assignedHash,
+  );
+  return EntryId.of(
+    Uint8List.fromList([
+      ...utf8.encode('${ActionProposedByAgentLoop.kind}\n${assignedHash.hex}\n'),
+      ...proposedBody,
+    ]),
+  );
+}
+
+/// Every [fileRequestGrantedKind] entry in [harness]'s logbook so far.
+List<String> _grantLines(Directory journalDir) => [
+  for (final bytes in _entries(journalDir)) utf8.decode(bytes, allowMalformed: true),
+].where((text) => text.startsWith('$fileRequestGrantedKind\n')).toList();
+
 void main() {
   late LogbookServiceHarness harness;
 
@@ -215,6 +247,7 @@ void main() {
         'airlock-decision-on-web-request',
         'outcome-of-proposed-action',
         'skipped-malformed-entry',
+        fileRequestGrantedKind,
       ],
       withReadSocket: true,
       // loop-1 must resolve to this test process's own real uid: the
@@ -268,10 +301,97 @@ void main() {
         answer!.result,
         (json, field) => decodeReadResult(json, field),
       );
-      // No real ReadsAndWritesFiles driver is wired tonight (every slot of
-      // drivers is null): the proposal is still decided, written and
-      // answered, but with nothing able to carry it out.
+      // _propose's own place (`1`) is not a parseable PlaceInTrajectory, so
+      // this never reaches _consider: it is answered as Rejected, the same
+      // NothingRan shape a real decide-then-carry-out would also produce
+      // with every driver slot null. What this test actually proves is
+      // that *something* answers the proposal end to end.
       expect(outcome, isA<NothingRan>());
+    },
+  );
+
+  test(
+    'an allowed read writes a file-request-granted entry, and rebuilding '
+    "answered from it stops a restart deciding the same proposal twice "
+    '(task 100)',
+    () async {
+      final writer = LogbookWriter(harness.socketPath);
+      final proposedId = await _proposeReadAtRealPlace(writer, 0);
+      // Counts decide() calls, not journal entries: a re-decide of this
+      // exact proposal writes byte-identical decision/grant bodies, which
+      // the logbook's content-addressed store answers as AlreadyRecorded
+      // rather than a new entry — so counting entries after a restart
+      // cannot tell "answered skipped the re-decide" from "re-decided, but
+      // the write deduped" (caught in review: Noether named this exact gap
+      // after the first fix for the test's race had already landed).
+      // Whether decide() ran again is the one signal neither dedup nor
+      // retiming can mask.
+      var decided = 0;
+
+      // A true restart, not two services racing: each run is caught up on
+      // the whole backlog, given a moment past that to act on anything it
+      // decided to do, and drained to a stop before the next run starts —
+      // so the second run's count is of what THAT run did, not a poll an
+      // already-finished first run could satisfy alone.
+      Future<void> runOnce() async {
+        final entryIndex = EntryIndex();
+        final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+          LogbookClient(harness.socketPath),
+          decide: (trajectory, reach, rules) {
+            decided++;
+            return const Allow.withNoPaths(by: DecidedBy.rules);
+          },
+          entryOn: entryIndex.entryOn,
+        );
+        final caughtUp = Completer<void>();
+        final drain = StreamController<void>();
+        final serviceDone = runAirlockService(
+          subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
+          airlock: airlock,
+          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
+          proposalsEnabled: true,
+          entryIndex: entryIndex,
+          writeRejection: airlock.writeRejection,
+          writeLogbookEntry: airlock.writeLogbookEntry,
+          say: (line) {
+            if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
+              caughtUp.complete();
+            }
+          },
+          drainOn: drain.stream,
+        );
+        await caughtUp.future.timeout(
+          const Duration(seconds: 2),
+          onTimeout: () => fail('service never reported caught up'),
+        );
+        // No result ever follows a grant, so there is nothing to await but
+        // a moment for a (buggy) re-decide to land before draining.
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        drain.add(null);
+        await drain.close();
+        await serviceDone.timeout(
+          const Duration(seconds: 2),
+          onTimeout: () => fail('service did not drain to a stop'),
+        );
+      }
+
+      await runOnce();
+      expect(decided, 1);
+      final grants = _grantLines(harness.journalDir);
+      expect(grants, hasLength(1));
+      final body = JsonObject.decode(grants.single.substring(grants.single.indexOf('{')));
+      expect(body.string('proposed'), proposedId.hex);
+
+      // A second run over the same backlog is a restart: answered must
+      // already count this proposal's grant, or decide() runs again. The
+      // first run has fully drained before this one starts.
+      await runOnce();
+      expect(
+        decided,
+        1,
+        reason: 'answered must stop a restart from deciding the same '
+            'proposal again',
+      );
     },
   );
 
@@ -572,6 +692,63 @@ void main() {
       expect(answer, isNotNull, reason: 'service died after the skip');
 
       expect(_skippedEntryLines(harness.journalDir), isNotEmpty);
+    },
+  );
+
+  test(
+    'an outcome-of-proposed-action entry with invalid UTF-8 bytes is '
+    'skipped, not crashed: a loop user may write any bytes under its own '
+    'kinds, and utf8.decode throws on them before '
+    'readOutcomeOfProposedAction ever sees the JSON',
+    () async {
+      // Given a non-null trajectory stamp so the later trajectoryOf check
+      // can tell "not indexed" (null) apart from "indexed, with a null
+      // trajectory" (also null) — _fakeEntry's own default would collapse
+      // that distinction and let the check pass either way.
+      final malformedResult = _fakeEntry(
+        outcomeOfProposedActionKind,
+        null,
+        Uint8List.fromList([0xFF, 0xFE, 0x00]),
+        trajectory: TrajectoryId.of(utf8.encode('fake trajectory for malformed result')),
+      );
+
+      final entryIndex = EntryIndex();
+      final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+        LogbookClient(harness.socketPath),
+        decide: (trajectory, reach, rules) =>
+            const Allow.withNoPaths(by: DecidedBy.rules),
+        entryOn: entryIndex.entryOn,
+      );
+
+      unawaited(
+        runAirlockService(
+          subscribe: () async* {
+            yield malformedResult;
+            yield* LogbookReader(harness.readSocketPath!).subscribe();
+          },
+          airlock: airlock,
+          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
+          proposalsEnabled: true,
+          entryIndex: entryIndex,
+          writeRejection: airlock.writeRejection,
+          writeLogbookEntry: airlock.writeLogbookEntry,
+          say: (_) {},
+        ),
+      );
+
+      // A well-formed trajectory proposed afterward still gets answered —
+      // proof the invalid-UTF-8 result entry didn't crash the run loop.
+      final proposedId = await _propose(LogbookWriter(harness.socketPath));
+      final answer = await _awaitAnswer(harness, proposedId);
+      expect(answer, isNotNull, reason: 'service died on the malformed result');
+
+      // Not indexed, not silently rewritten: a body entryIndex can't decode
+      // stays unfindable (NothingRan to any lookup) rather than succeeding
+      // with each bad byte replaced by U+FFFD — which, for a byte sitting
+      // inside an otherwise well-formed JSON string, would decode to valid
+      // JSON with silently corrupted content instead of being refused the
+      // way every other malformed entry here is (Carnot's catch, round 3).
+      expect(entryIndex.trajectoryOf(malformedResult.id), isNull);
     },
   );
 
