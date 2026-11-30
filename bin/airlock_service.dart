@@ -156,7 +156,8 @@ Future<void> main() async {
     '(proposals ${proposalsEnabled ? 'enabled' : 'disabled'})',
   );
   await runAirlockService(
-    subscribe: () => LogbookReader(logbookReadSocket).subscribe(),
+    subscribe: () =>
+        LogbookReader(logbookReadSocket).subscribe(kinds: kindsTheAirlockReads),
     airlock: airlock,
     driversFor: (suit) => (
       files: null,

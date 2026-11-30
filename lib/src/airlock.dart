@@ -241,6 +241,20 @@ final _resultKind = Kind.parse(outcomeOfProposedActionKind)!;
 final _fileRequestGrantedKind = Kind.parse(fileRequestGrantedKind)!;
 final _trajectoryClosedKind = Kind.trajectoryClosed;
 
+/// Every kind the airlock reads from the logbook. Pass to
+/// [LogbookReader.subscribe]'s `kinds` so the airlock asks for exactly
+/// what it uses, instead of `*`: once the logbook's read socket grants by
+/// kind, a reader that still asked for everything would be refused outright
+/// rather than just denied the kinds it has no grant for.
+final kindsTheAirlockReads = {
+  _admittedKind,
+  _assignedKind,
+  _proposedKind,
+  _resultKind,
+  _fileRequestGrantedKind,
+  _trajectoryClosedKind,
+};
+
 /// Merged into [runAirlockService]'s subscription to mean "stop here":
 /// its own type, never mistaken for a real [Subscribed] item.
 final class _Drain {
