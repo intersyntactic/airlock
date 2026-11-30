@@ -11,13 +11,17 @@ environment:
 
 dependencies:
   async: ^2.13.1
-  is_airlock_api: ^0.26.1
-  is_flight_rules: ^0.12.0
+  is_airlock_api: ^0.28.0
+  is_flight_rules: ^0.15.0
   checked_json: ^0.4.0
   is_logbook_client: ^0.4.0
-  is_docking_station_api: ^0.12.2
-  is_conversation_vocabulary: ^0.2.1
+  is_docking_station_api: ^0.15.0
+  is_conversation_vocabulary: ^0.3.0
   is_model_vocabulary: ^0.5.0
+  is_teams_module:
+    git:
+      url: https://github.com/intersyntactic/teams_module.git
+      ref: 34f06aaf72ce4acde5bf22be83f3f220b1dd54ae
   is_sign_in_vocabulary: ^0.1.2
   is_web_address_vocabulary: ^0.1.1
   is_unix_socket_user_check: ^0.2.1

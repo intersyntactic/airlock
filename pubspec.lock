@@ -157,10 +157,10 @@ packages:
     dependency: "direct main"
     description:
       name: is_airlock_api
-      sha256: "58c3c97d4c6bc4b215f0730a8556f8ce7e4c998f206c67154c9d43d9684968a3"
+      sha256: b4a8c23df70fd99bf11e2ad4c359fd140ab8ef45103ffe4e23ebf097b426935a
       url: "https://pub.dev"
     source: hosted
-    version: "0.26.1"
+    version: "0.28.0"
   is_annotation_shapes:
     dependency: transitive
     description:
@@ -181,18 +181,18 @@ packages:
     dependency: "direct main"
     description:
       name: is_conversation_vocabulary
-      sha256: "776cec3cc71e7a5b330ebb613d402db28dbda54c30617d93f1bcd34d79dfab6b"
+      sha256: f7aea8f81783b0dd3fcd8274d08f171f3799115f820c39f5710d8fb2c7914e79
       url: "https://pub.dev"
     source: hosted
-    version: "0.2.1"
+    version: "0.3.0"
   is_docking_station_api:
     dependency: "direct main"
     description:
       name: is_docking_station_api
-      sha256: "593ee736e007d849dffb39e793fd8f48fc46e8da97fe5a159b63534420694305"
+      sha256: fd9903e90a012defa263cd4c606780df0a2b02a9ce0e4b746bb0c0e599e0f3a9
       url: "https://pub.dev"
     source: hosted
-    version: "0.12.2"
+    version: "0.15.0"
   is_file_request_vocabulary:
     dependency: "direct main"
     description:
@@ -205,10 +205,10 @@ packages:
     dependency: "direct main"
     description:
       name: is_flight_rules
-      sha256: "0d2731f72aeaf3f358bfc8644b157d627dc37ba2854980cf4904a309c855e793"
+      sha256: "331287125033cfd5f5482ff9ce72ef231b608df78085a58b829ffb3a6cf1727b"
       url: "https://pub.dev"
     source: hosted
-    version: "0.12.0"
+    version: "0.15.0"
   is_logbook:
     dependency: "direct dev"
     description:
@@ -265,14 +265,22 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.1.0"
+  is_relay:
+    dependency: transitive
+    description:
+      name: is_relay
+      sha256: "04b3408045df2e493fc20f4ec33a81dbb3c239b87ccf0b7c0978d71ab70c0acb"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.11.0"
   is_shapes:
     dependency: "direct dev"
     description:
       name: is_shapes
-      sha256: aa5d5f37840ab8a09517bcf7313418bdb6ffab2dea29b3ac06d2e95875f8c2e8
+      sha256: "70041be4980eeed3256059d6bee1a4a7efe566d81fb884b6aa957aa005d25994"
       url: "https://pub.dev"
     source: hosted
-    version: "0.6.0"
+    version: "0.6.1"
   is_sign_in_vocabulary:
     dependency: "direct main"
     description:
@@ -281,6 +289,15 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.1.2"
+  is_teams_module:
+    dependency: "direct main"
+    description:
+      path: "."
+      ref: "34f06aaf72ce4acde5bf22be83f3f220b1dd54ae"
+      resolved-ref: "34f06aaf72ce4acde5bf22be83f3f220b1dd54ae"
+      url: "https://github.com/intersyntactic/teams_module.git"
+    source: git
+    version: "0.0.26"
   is_tool_definition_vocabulary:
     dependency: transitive
     description:
@@ -377,6 +394,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "1.9.1"
+  pointycastle:
+    dependency: transitive
+    description:
+      name: pointycastle
+      sha256: "92aa3841d083cc4b0f4709b5c74fd6409a3e6ba833ffc7dc6a8fee096366acf5"
+      url: "https://pub.dev"
+    source: hosted
+    version: "4.0.0"
   pool:
     dependency: transitive
     description:

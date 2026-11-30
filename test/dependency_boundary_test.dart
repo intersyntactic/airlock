@@ -1,10 +1,16 @@
 /// The airlock is the security core: a module that writes requests for a
-/// chat service is outside it, so the airlock never depends on one by
-/// name (Nick's ruling, 28 Nov — a `*_module` import ties every airlock
-/// release to a module's own tag, and puts chat-service code where it must
-/// not run). This test stops it coming back, the same way
-/// is_conversation_vocabulary's test/dependency_boundary_test.dart guards
-/// its own narrower boundary.
+/// chat service is outside it, so `lib/` — the decide/trajectory core —
+/// never depends on one by name (Nick's ruling, 28 Nov — a `*_module`
+/// import ties every airlock release to a module's own tag, and puts
+/// chat-service code where it must not run). This test stops that coming
+/// back, the same way is_conversation_vocabulary's own
+/// test/dependency_boundary_test.dart guards its own narrower boundary.
+///
+/// `bin/airlock_service.dart` is the one deliberate exception (task 126,
+/// Nick's call, 1 Dec): it wires `is_teams_module`'s `TeamsReplyRequests`
+/// directly into the `webAddressReplies` slot `runAirlockService` already
+/// takes as a plain function value, so wiring it there ties only the
+/// binary's own tag to teams_module's, never `lib/`'s.
 library;
 
 import 'dart:io';
@@ -35,39 +41,58 @@ Iterable<StringLiteral> _directiveUris(String source) sync* {
 /// Whether [packageName] is a module's: ends in `_module`.
 bool _isModulePackage(String packageName) => packageName.endsWith('_module');
 
-void main() {
-  test('pubspec.yaml names no *_module dependency', () {
-    // cast-ok: pubspec.yaml's own top level is always a map.
-    final pubspec = loadYaml(File('pubspec.yaml').readAsStringSync()) as YamlMap;
-    final names = [
-      for (final section in ['dependencies', 'dev_dependencies'])
-        if (pubspec[section] case final YamlMap deps) ...deps.keys.cast<String>(),
-    ];
-    final violations = names.where(_isModulePackage);
-    expect(
-      violations,
-      isEmpty,
-      reason: 'the airlock depends on no module — it writes its own replies',
-    );
-  });
+/// The one module dependency task 126 deliberately added, and only here:
+/// `bin/airlock_service.dart`'s wiring of `TeamsReplyRequests`.
+const _allowedModuleDependency = 'is_teams_module';
 
-  test('no Dart file under lib/ or bin/ imports a *_module package', () {
-    final violations = <String>[];
-    for (final dir in ['lib', 'bin']) {
-      if (!Directory(dir).existsSync()) continue;
-      for (final file in Directory(dir).listSync(recursive: true).whereType<File>()) {
-        if (!file.path.endsWith('.dart')) continue;
-        for (final literal in _directiveUris(file.readAsStringSync())) {
-          final target = literal.stringValue;
-          if (target == null) continue;
-          final uri = Uri.parse(target);
-          if (uri.scheme == 'package' &&
-              _isModulePackage(uri.pathSegments.first)) {
+void main() {
+  test(
+    'pubspec.yaml names no *_module dependency beyond the one bin/ wires '
+    '(task 126)',
+    () {
+      // cast-ok: pubspec.yaml's own top level is always a map.
+      final pubspec = loadYaml(File('pubspec.yaml').readAsStringSync()) as YamlMap;
+      final names = [
+        for (final section in ['dependencies', 'dev_dependencies'])
+          if (pubspec[section] case final YamlMap deps) ...deps.keys.cast<String>(),
+      ];
+      final violations = names.where(
+        (name) => _isModulePackage(name) && name != _allowedModuleDependency,
+      );
+      expect(
+        violations,
+        isEmpty,
+        reason: 'the airlock depends on no module beyond '
+            '$_allowedModuleDependency — it writes its own replies '
+            'otherwise',
+      );
+    },
+  );
+
+  test(
+    'no Dart file under lib/ imports a *_module package, and bin/ imports '
+    'none beyond the one task 126 wires',
+    () {
+      final violations = <String>[];
+      for (final dir in ['lib', 'bin']) {
+        if (!Directory(dir).existsSync()) continue;
+        for (final file in Directory(dir).listSync(recursive: true).whereType<File>()) {
+          if (!file.path.endsWith('.dart')) continue;
+          for (final literal in _directiveUris(file.readAsStringSync())) {
+            final target = literal.stringValue;
+            if (target == null) continue;
+            final uri = Uri.parse(target);
+            if (uri.scheme != 'package' || !_isModulePackage(uri.pathSegments.first)) {
+              continue;
+            }
+            if (dir == 'bin' && uri.pathSegments.first == _allowedModuleDependency) {
+              continue;
+            }
             violations.add('${file.path}: $target');
           }
         }
       }
-    }
-    expect(violations, isEmpty);
-  });
+      expect(violations, isEmpty);
+    },
+  );
 }
