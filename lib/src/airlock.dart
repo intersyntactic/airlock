@@ -7,12 +7,17 @@ import 'package:async/async.dart' show StreamGroup;
 import 'package:is_airlock_api/is_airlock_api.dart';
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
     show ReplyEndpoint, RepliesUnderWebAddress;
-import 'package:is_docking_station_api/path_start.dart'
+import 'package:is_docking_station_api/trajectory_followers.dart'
     show
-        EntryStartsTrajectory,
-        EntryStartsNoTrajectory,
-        UnreadableTrajectoryEntry,
-        readTrajectoryStart;
+        EventGoesOnTrajectory,
+        EventJoinsMission,
+        EventNotAdmittedRead,
+        MissionEndedRead,
+        NotADecision,
+        TrajectoryClosedRead,
+        TrajectoryStarts,
+        UnreadableForTrajectoryFollowers,
+        readForTrajectoryFollowers;
 import 'package:is_file_request_vocabulary/is_file_request_vocabulary.dart'
     show FileRequest;
 import 'package:is_flight_rules/is_flight_rules.dart';
@@ -325,23 +330,6 @@ EntryId? _decodeFileRequestGrantedProposed(Uint8List body) {
   };
 }
 
-/// `trajectory-closed`'s `trajectory` field, the only one [runAirlockService]
-/// reads: `is_docking_station_api`'s two cases (closed because a person
-/// asked, closed by an operator) otherwise differ in shape, so nothing here
-/// assumes a fixed field count the way [_decodeAssigned] can.
-TrajectoryId? _decodeTrajectoryClosed(Uint8List body) {
-  final Object? json;
-  try {
-    json = jsonDecode(utf8.decode(body));
-  } on FormatException {
-    return null;
-  }
-  return switch (json) {
-    {'trajectory': final String trajectory} => TrajectoryId.parse(trajectory),
-    _ => null,
-  };
-}
-
 /// One `proposed` entry, held from the backlog until it is known whether
 /// [runAirlockService] already answered it in an earlier run.
 final class _Buffered {
@@ -628,8 +616,11 @@ Future<void> runAirlockService({
 
       case Entry(:final kind, :final id, recorded: final recorded)
           when kind == _admittedKind:
-        switch (readTrajectoryStart<FlightRules>(recorded, rules: parseRules)) {
-          case EntryStartsTrajectory<FlightRules>(
+        switch (readForTrajectoryFollowers<FlightRules>(
+          recorded,
+          rules: parseRules,
+        )) {
+          case TrajectoryStarts<FlightRules>(
             trajectory: final trajectoryId,
             rules: final rules,
             replyEndpoint: final replyEndpoint,
@@ -637,14 +628,17 @@ Future<void> runAirlockService({
             rulesOf[trajectoryId] = rules;
             onTrajectoryStarted?.call(trajectoryId, replyEndpoint);
             if (build(trajectoryId) != null) await releaseAwaiting(trajectoryId);
-          case EntryStartsNoTrajectory<FlightRules>():
+          case EventGoesOnTrajectory<FlightRules>():
+          case EventJoinsMission<FlightRules>():
+          case EventNotAdmittedRead<FlightRules>():
+          case NotADecision<FlightRules>():
             break;
-          case UnreadableTrajectoryEntry<FlightRules>(:final why):
-            // is_docking_station_api's own doc on UnreadableTrajectoryEntry says
-            // a rules-enforcing reader "must stop" here; safe to skip instead
-            // specifically because this trajectory can never get real rules
-            // now — TrajectoryId.of(recorded) is a pure hash, readable even
-            // though the JSON it names wasn't, so whatever consider() is
+          case UnreadableForTrajectoryFollowers<FlightRules>(:final why):
+            // is_docking_station_api's own doc on UnreadableForTrajectoryFollowers
+            // says a rules-enforcing reader "must stop" here; safe to skip
+            // instead specifically because this trajectory can never get real
+            // rules now — TrajectoryId.of(recorded) is a pure hash, readable
+            // even though the JSON it names wasn't, so whatever consider() is
             // holding for it is refused immediately rather than left waiting
             // on rules that will never arrive.
             final line = '${id.hex}: admitted entry unreadable: $why';
@@ -654,6 +648,12 @@ Future<void> runAirlockService({
               TrajectoryId.of(recorded),
               'admitted entry unreadable: $why',
             );
+          case MissionEndedRead<FlightRules>():
+          case TrajectoryClosedRead<FlightRules>():
+            // kind == _admittedKind, so readForTrajectoryFollowers only ever
+            // reaches its event-admitted-to-mission branch here; that branch
+            // never returns either of these cases.
+            assert(false, 'event-admitted-to-mission entry read unexpectedly');
         }
 
       case Entry(:final kind, :final id, :final body)
@@ -670,14 +670,28 @@ Future<void> runAirlockService({
           await releaseAwaiting(assigned.trajectory);
         }
 
-      case Entry(:final kind, :final id, :final body)
+      case Entry(:final kind, :final id, recorded: final recorded)
           when kind == _trajectoryClosedKind:
         // Only reached for a trajectory [awaitingTrajectory] is holding
         // proposals for: one that already has rules and suit built its
         // Trajectory already and takes trajectory-closed's effect (the
         // logbook refusing further writes on its chains) with no help
         // from this case.
-        final closed = _decodeTrajectoryClosed(body);
+        final closed = switch (readForTrajectoryFollowers<FlightRules>(
+          recorded,
+          rules: parseRules,
+        )) {
+          TrajectoryClosedRead<FlightRules>(trajectory: final trajectory) =>
+            trajectory,
+          TrajectoryStarts<FlightRules>() ||
+          EventGoesOnTrajectory<FlightRules>() ||
+          EventJoinsMission<FlightRules>() ||
+          EventNotAdmittedRead<FlightRules>() ||
+          MissionEndedRead<FlightRules>() ||
+          NotADecision<FlightRules>() ||
+          UnreadableForTrajectoryFollowers<FlightRules>() =>
+            null,
+        };
         if (closed == null) {
           final line = '${id.hex}: not a trajectory-closed entry';
           say(line);
