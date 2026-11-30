@@ -498,7 +498,20 @@ Future<void> runAirlockService({
       awaitingTrajectory.putIfAbsent(entry.trajectory, () => []).add(entry);
       return;
     }
-    switch (ActionProposedByAgentLoop.read(utf8.decode(entry.body))) {
+    final String decoded;
+    try {
+      decoded = utf8.decode(entry.body);
+    } on FormatException catch (e) {
+      // A loop user may write any bytes under its own kind; invalid UTF-8
+      // is the same "proposal unreadable" outcome ActionProposedByAgentLoop
+      // .read's own Rejected case already answers below, just caught one
+      // decode step earlier than that case can reach.
+      final why = 'body is not valid UTF-8: ${e.message}';
+      say('${entry.id.hex}: proposal unreadable: $why');
+      await writeRejection(entry.id, why);
+      return;
+    }
+    switch (ActionProposedByAgentLoop.read(decoded)) {
       case final ActionProposedByAgentLoop proposal:
         await trajectory.consider(proposal, proposal.place, proposed: entry.id);
       case Rejected(:final why):
@@ -565,32 +578,38 @@ Future<void> runAirlockService({
     // with U+FFFD and keeps going — a body whose JSON shape survives that
     // (an invalid byte inside an otherwise well-formed string value) would
     // then decode successfully with silently corrupted content, not get
-    // refused the way every other malformed body here is. Skipping the
-    // index entirely on a decode failure keeps that same fail-closed
-    // shape: unindexed, this entry answers NothingRan to anything that
-    // looks it up, same as one truly absent, never a lie that it parsed.
+    // refused the way every other malformed entry here is. An entry whose
+    // body can't be decoded is still indexed, with an empty body:
+    // trajectory/kind are the service's own stamp and this entry's own
+    // header, neither of which utf8.decode's failure says anything about,
+    // so ownership and liveness lookups (entryIndex.trajectoryOf) must
+    // still see this entry — skipping the index entirely made a malformed
+    // *proposed* entry read as "on no live trajectory" instead of
+    // reaching consider()'s own rejection, which answers the loop waiting
+    // on it. An empty body still refuses cleanly wherever a kind-specific
+    // decoder reads it back as JSON (jsonDecode('') throws), so nothing
+    // downstream can mistake it for real content.
     if (item case Entry(
       :final id,
       :final trajectory,
       :final kind,
       :final body,
     )) {
-      String? decoded;
+      String decoded;
       try {
         decoded = utf8.decode(body);
       } on FormatException {
-        final line = '${id.hex}: body is not valid UTF-8, not indexed';
+        final line = '${id.hex}: body is not valid UTF-8';
         say(line);
         await writeLogbookEntry(line);
+        decoded = '';
       }
-      if (decoded != null) {
-        entryIndex.add(
-          id,
-          trajectory: trajectory,
-          kind: kind.toString(),
-          body: decoded,
-        );
-      }
+      entryIndex.add(
+        id,
+        trajectory: trajectory,
+        kind: kind.toString(),
+        body: decoded,
+      );
     }
     switch (item) {
       case CaughtUp():
