@@ -347,6 +347,49 @@ void main() {
   );
 
   test(
+    'a denied Reads writes an outcome-of-proposed-action entry, ending the '
+    'hang a granted-but-unresulted file action left behind (issue #65, J4)',
+    () async {
+      final a = airlock(
+        decide: (trajectory, reach, rules) => switch (reach) {
+          Reads() || Writes() => const Deny(
+            'no file driver on this machine',
+            by: DecidedBy.rules,
+          ),
+          _ => const Allow.withNoPaths(by: DecidedBy.rules),
+        },
+      );
+      final trajectory = path(a);
+      final proposedId = EntryId.of(utf8.encode('fake proposed for a denied read'));
+
+      final received = ActionProposedByAgentLoop.read(
+        jsonEncode({'program': 'read', 'place': [0, 0, 4], 'input': 'a.txt'}),
+      );
+      final proposal = received as ActionProposedByAgentLoop;
+      await trajectory.consider(proposal, 1, proposed: proposedId);
+
+      final lines = _entries(harness.journalDir).map(utf8.decode).toList();
+      // No file-request-granted entry for this proposal, and critically a
+      // result entry really is written — this is what lets agent_loop's
+      // Completer for this proposal ever complete.
+      final named = lines.where(
+        (l) => l.contains('"proposed":"${proposedId.hex}"'),
+      );
+      expect(named, hasLength(1));
+      final decisionLine = lines.firstWhere(
+        (l) => l.startsWith('${AirlockDecisionOnAction.kind}\n'),
+      );
+      expect(decisionLine, contains('deny (by rules): no file driver'));
+      final resultLine = named.single;
+      expect(resultLine, startsWith('$outcomeOfProposedActionKind\n'));
+      final body = JsonObject.decode(
+        resultLine.substring(resultLine.indexOf('{')),
+      );
+      expect(body.object('result').string('kind'), 'nothingRan');
+    },
+  );
+
+  test(
     'a Decided entry for a FetchesFromWeb reach names the origin and sign-in',
     () async {
       final origin = Origin.parse('https://smba.trafficmanager.net')!;
