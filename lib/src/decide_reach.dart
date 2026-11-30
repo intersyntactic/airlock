@@ -10,10 +10,11 @@ import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart'
 
 /// Every production grant the airlock service makes, under the rules given
 /// to [decide] and the replyEndpoint [noteReplyEndpoint] recorded for the
-/// trajectory deciding: files and writes carry nothing off this machine by
-/// themselves, so neither needs a rule here. A program is different — a
-/// suit on `sharesThisMachinesNetwork` reaches the internet, so which
-/// programs may start is itself the rule, checked against
+/// trajectory deciding: [Reads] and [Writes] are denied outright — there is
+/// no file driver to carry them out yet, and the per-suit-OS-user design
+/// that will decide their containment hasn't landed. A program is
+/// different — a suit on `sharesThisMachinesNetwork` reaches the internet,
+/// so which programs may start is itself the rule, checked against
 /// `FlightRules.allowsProgram`.
 ///
 /// Held in lib/, not bin/airlock_service.dart, so a test can reach it
@@ -41,7 +42,8 @@ final class GrantsReaches {
     Reach reach,
     FlightRules rules,
   ) => switch (reach) {
-    Reads() || Writes() => const Allow.withNoPaths(by: null),
+    Reads() ||
+    Writes() => const Deny('no file driver on this machine', by: DecidedBy.rules),
     Starts(:final program) => rules.allowsProgram(program)
         ? const Allow.withNoPaths(by: DecidedBy.rules)
         : Deny('not granted: starts $program', by: DecidedBy.rules),
