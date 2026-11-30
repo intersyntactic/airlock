@@ -360,11 +360,11 @@ void main() {
     () async {
       final a = airlock(
         decide: (trajectory, reach, rules) => switch (reach) {
-          Reads() || Writes() => const Deny(
-            'no file driver on this machine',
-            by: DecidedBy.rules,
+          Reads() ||
+          Writes() => const Deny(
+            RefusedByRules('no file driver on this machine'),
           ),
-          _ => const Allow.withNoPaths(by: DecidedBy.rules),
+          _ => const Allow.withNoPaths(by: null),
         },
       );
       final trajectory = path(a);

@@ -257,6 +257,7 @@ final _trajectoryClosedKind = Kind.trajectoryClosed;
 /// rather than just denied the kinds it has no grant for.
 final kindsTheAirlockReads = {
   _admittedKind,
+  _rulesVersionKind,
   _assignedKind,
   _proposedKind,
   _resultKind,
@@ -692,6 +693,7 @@ Future<void> runAirlockService({
             version: final version,
             table: final table,
           ):
+            say('airlock service: rules version ${version.hex} in force');
             onRulesVersion?.call(RulesVersion(version, table));
           case UnreadableForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
             :final why,
