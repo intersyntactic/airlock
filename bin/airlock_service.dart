@@ -64,6 +64,7 @@ import 'dart:io';
 
 import 'package:is_airlock/is_airlock.dart';
 import 'package:is_logbook_client/is_logbook_client.dart' show LogbookReader;
+import 'package:is_teams_module/is_teams_module.dart' show TeamsReplyRequests;
 
 Future<void> main() async {
   final logbookSocket = Platform.environment['AIRLOCK_LOGBOOK_SOCKET'];
@@ -139,7 +140,7 @@ Future<void> main() async {
 
   final entryIndex = EntryIndex();
   final grants = GrantsReaches();
-  final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+  final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
     LogbookClient(logbookSocket),
     decide: grants.decide,
     entryOn: entryIndex.entryOn,
@@ -176,19 +177,18 @@ Future<void> main() async {
     writeRejection: airlock.writeRejection,
     writeLogbookEntry: airlock.writeLogbookEntry,
     say: stderr.writeln,
-    onTrajectoryStarted: grants.noteReplyEndpoint,
-    // No writer wired for either reply kind: the airlock depends on no
-    // `*_module` package — a module writes its own reply requests against
-    // is_airlock_api's WritesReplyRequests, outside this process; where
-    // that code runs is still open. Teams' reply goes through two separate
-    // grants, not around this path: teams-reply-drawing turns the reply
-    // into web requests (a `Starts`, through the program driver above),
-    // which are then sent as an ordinary MakesWebRequests.
-    //
-    // When pinned-body writers are wired here, build their collection as
-    // `PinnedBodyReplyWriters.of(writers) ?? (throw StateError('two reply
-    // writers claim one address'))` — a collision must stop the service,
-    // not silently turn pinned replies off.
+    onTrajectoryStarted: (trajectory, at, replyEndpoint) =>
+        grants.noteTrajectoryStart(
+          trajectory,
+          at: at,
+          replyEndpoint: replyEndpoint,
+        ),
+    onRulesVersion: grants.noteRulesVersion,
+    webAddressReplies: const TeamsReplyRequests(),
+    // No writer wired for pinned-body replies yet: when one is, build its
+    // collection as `PinnedBodyReplyWriters.of(writers) ?? (throw
+    // StateError('two reply writers claim one address'))` — a collision
+    // must stop the service, not silently turn pinned replies off.
   );
 }
 

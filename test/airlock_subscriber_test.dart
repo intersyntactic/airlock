@@ -53,6 +53,16 @@ Entry _fakeEntry(
   );
 }
 
+/// One `rules-version` [Entry], as the operator writes it before the
+/// docking station ever admits anything: a [TrajectoryStarts] read before
+/// any rules-version entry is unreadable (is_docking_station_api 0.15.0's
+/// own doc on `readForTrajectoryFollowers`).
+Entry _fakeRulesVersionEntry() => _fakeEntry(
+  'rules-version',
+  null,
+  Uint8List.fromList(utf8.encode(jsonEncode(_rulesVersionJson))),
+);
+
 /// The bytes of every entry the harness's logbook holds, in order — the
 /// same reading [airlock_test.dart] uses, duplicated here rather
 /// than shared since each test file's `main` owns its own fixtures.
@@ -86,38 +96,61 @@ final _realUid = int.parse(
   Process.runSync('id', ['-u']).stdout.toString().trim(),
 );
 
-final _rulesJson = {
-  'whatMayLeaveThisMachine': {
-    'modelSignInsCallsMayGoOutAs': <String>['nick-claude-team'],
-    'fetchesMayReach': <Object?>[],
-    'webRequestsMayReach': <Object?>[],
-    'programsNetwork': 'noNetworkOfTheirOwn',
-  },
+/// The live rules table every test here starts from unless it overrides
+/// `rulesVersion` on [_admitAndAssign]/[_propose]/[_proposeReadAtRealPlace]:
+/// grants nothing.
+final _rulesVersionJson = {
+  'format': 'v1',
   'startingModel': {'signIn': 'nick-claude-team', 'model': 'claude-opus-5-5'},
+  'people': <String, Object?>{},
+  'rules': <Object?>[],
+};
+
+/// A trajectory's makeup, fixed at admission: no programs, no tools —
+/// nothing in this file's tests reaches [TrajectoryMakeup.allowsProgram].
+final _makeupJson = {
+  'programsNetwork': 'noNetworkOfTheirOwn',
   'programsItMayRun': <String>[],
   'programsItNeeds': <String>[],
   'givenTools': <Object?>[],
 };
 
 /// Writes docking_station's admitted entry and loop_launcher's assigned
-/// entry through [writer], under [rules] (`_rulesJson`'s shape, by default
-/// granting nothing). Returns the trajectory's id and the assigned entry's
-/// hash — the chain's tip so far, for whatever is written on it next.
+/// entry through [writer], under [makeup] (`_makeupJson`'s shape by
+/// default) and [rulesVersion] (`_rulesVersionJson`'s shape by default,
+/// granting nothing) — the rules-version entry is written first, as the
+/// operator's own always are. Returns the trajectory's id and the assigned
+/// entry's hash — the chain's tip so far, for whatever is written on it
+/// next.
 Future<(TrajectoryId, ObjectId)> _admitAndAssign(
   LogbookWriter writer, {
-  Map<String, Object?>? rules,
+  Map<String, Object?>? makeup,
+  Map<String, Object?>? rulesVersion,
   String suit = 'suit-1',
+  String seed = 'fake event',
 }) async {
+  await writer.write(
+    Kind.parse('rules-version')!,
+    Uint8List.fromList(
+      utf8.encode(jsonEncode(rulesVersion ?? _rulesVersionJson)),
+    ),
+  );
+
   const admittedKind = 'event-admitted-to-mission';
   final admittedBody = Uint8List.fromList(
     utf8.encode(
       jsonEncode({
-        'event': ObjectId.of(utf8.encode('fake event')).hex,
+        'decisionFormat': 2,
+        'event': ObjectId.of(utf8.encode(seed)).hex,
         'by': 'rules',
-        'translatedEvent': {'case': 'something-else'},
+        'translatedEvent': {
+          'case': 'message-said',
+          'addressInExternalSystem': 'fake:address-${seed.replaceAll(' ', '-')}',
+        },
         'startsMission': true,
         'startsTrajectory': true,
-        'rules': rules ?? _rulesJson,
+        'trajectoryMakeup': makeup ?? _makeupJson,
+        'startsTurn': true,
       }),
     ),
   );
@@ -155,10 +188,16 @@ Future<(TrajectoryId, ObjectId)> _admitAndAssign(
 /// [ObjectId] is, under is_airlock_api's own type).
 Future<EntryId> _propose(
   LogbookWriter writer, {
-  Map<String, Object?>? rules,
+  Map<String, Object?>? makeup,
+  Map<String, Object?>? rulesVersion,
   String suit = 'suit-1',
 }) async {
-  final (_, assignedHash) = await _admitAndAssign(writer, rules: rules, suit: suit);
+  final (_, assignedHash) = await _admitAndAssign(
+    writer,
+    makeup: makeup,
+    rulesVersion: rulesVersion,
+    suit: suit,
+  );
 
   final proposedBody = Uint8List.fromList(
     utf8.encode(jsonEncode({'program': 'read', 'place': 1, 'input': ''})),
@@ -209,10 +248,16 @@ Future<({EntryId proposed, Object? result})?> _awaitAnswer(
 Future<EntryId> _proposeReadAtRealPlace(
   LogbookWriter writer,
   int n, {
-  Map<String, Object?>? rules,
+  Map<String, Object?>? makeup,
+  Map<String, Object?>? rulesVersion,
   String suit = 'suit-1',
 }) async {
-  final (_, assignedHash) = await _admitAndAssign(writer, rules: rules, suit: suit);
+  final (_, assignedHash) = await _admitAndAssign(
+    writer,
+    makeup: makeup,
+    rulesVersion: rulesVersion,
+    suit: suit,
+  );
   final proposedBody = Uint8List.fromList(
     utf8.encode(jsonEncode({'program': 'read', 'place': [0, 0, n], 'input': 'a.txt'})),
   );
@@ -240,6 +285,7 @@ void main() {
   setUp(() async {
     harness = await LogbookServiceHarness.start(
       [
+        'rules-version',
         'event-admitted-to-mission',
         'users-assigned-to-trajectory',
         'action-proposed-by-agent-loop',
@@ -275,10 +321,9 @@ void main() {
       final proposedId = await _propose(LogbookWriter(harness.socketPath));
 
       final entryIndex = EntryIndex();
-      final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
         LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) =>
-            const Allow.withNoPaths(by: DecidedBy.rules),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
         entryOn: entryIndex.entryOn,
       );
 
@@ -335,11 +380,11 @@ void main() {
       // already-finished first run could satisfy alone.
       Future<void> runOnce() async {
         final entryIndex = EntryIndex();
-        final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+        final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
           LogbookClient(harness.socketPath),
           decide: (trajectory, reach, rules) {
             decided++;
-            return const Allow.withNoPaths(by: DecidedBy.rules);
+            return const Allow.withNoPaths(by: null);
           },
           entryOn: entryIndex.entryOn,
         );
@@ -405,10 +450,9 @@ void main() {
 
       final seenSuits = <Suit>[];
       final entryIndex = EntryIndex();
-      final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
         LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) =>
-            const Allow.withNoPaths(by: DecidedBy.rules),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
         entryOn: entryIndex.entryOn,
       );
 
@@ -435,44 +479,44 @@ void main() {
   );
 
   test(
-    'reads rules under the FlightRules envelope shape '
-    '(whatMayLeaveThisMachine + startingModel), not the bare fields alone',
+    'reads the live rules version\'s own WhatMayLeaveThisMachine-equivalent '
+    'grants (webRequestsMayReach), not just the trajectory\'s makeup',
     () async {
       final proposedId = await _propose(
         LogbookWriter(harness.socketPath),
-        rules: {
-          'whatMayLeaveThisMachine': {
-            'modelSignInsCallsMayGoOutAs': ['nick-claude-team'],
-            'fetchesMayReach': <Object?>[],
-            'webRequestsMayReach': [
-              {
-                'to': {
-                  'kind': 'addressesUnder',
-                  'prefix': {
-                    'origin': 'https://smba.trafficmanager.net',
-                    'pathPrefix': '/',
-                  },
-                },
-                'goesAs': {'kind': 'signIn', 'signIn': 'cam-teams'},
-              },
-            ],
-            'programsNetwork': 'sharesThisMachinesNetwork',
-          },
+        rulesVersion: {
+          'format': 'v1',
           'startingModel': {
             'signIn': 'nick-claude-team',
             'model': 'claude-opus-5-5',
           },
-          'programsItMayRun': <String>[],
-          'programsItNeeds': <String>[],
-          'givenTools': <Object?>[],
+          'people': <String, Object?>{},
+          'rules': [
+            {
+              'name': 'web-row',
+              'where': 'anywhere',
+              'allows': {
+                'kind': 'makeWebRequests',
+                'grant': {
+                  'to': {
+                    'kind': 'addressesUnder',
+                    'prefix': {
+                      'origin': 'https://smba.trafficmanager.net',
+                      'pathPrefix': '/',
+                    },
+                  },
+                  'goesAs': {'kind': 'signIn', 'signIn': 'cam-teams'},
+                },
+              },
+            },
+          ],
         },
       );
 
       final entryIndex = EntryIndex();
-      final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
         LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) =>
-            const Allow.withNoPaths(by: DecidedBy.rules),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
         entryOn: entryIndex.entryOn,
       );
 
@@ -496,15 +540,14 @@ void main() {
         (json, field) => decodeReadResult(json, field),
       );
       // Decided and refused for lack of a driver, not fail-closed-rejected
-      // for lack of rules: proves the envelope's whatMayLeaveThisMachine
-      // was read, not left null by a reader that tried the bare fields on
-      // the whole envelope and found none of them there.
+      // for lack of rules: proves the rules-version entry was read, not
+      // left unseen.
       expect(outcome, isA<NothingRan>());
       expect((outcome as NothingRan).why, isNot(contains('no rules or suit')));
       expect(
         _skippedEntryLines(harness.journalDir),
         isEmpty,
-        reason: 'the admitted entry should have read as rules, not skipped',
+        reason: 'the rules-version entry should have read as rules, not skipped',
       );
     },
   );
@@ -515,10 +558,9 @@ void main() {
       final proposedId = await _propose(LogbookWriter(harness.socketPath));
 
       final entryIndex = EntryIndex();
-      final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
         LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) =>
-            const Allow.withNoPaths(by: DecidedBy.rules),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
         entryOn: entryIndex.entryOn,
       );
 
@@ -545,20 +587,27 @@ void main() {
   );
 
   test(
-    'an admitted entry with unreadable rules is skipped, not crashed, and '
-    'the proposed entry it starves of rules is fail-closed-rejected (task 38)',
+    'an admitted entry with unreadable makeup is skipped, not crashed, and '
+    'the proposed entry it starves of makeup is fail-closed-rejected (task 38)',
     () async {
+      final rulesVersion = _fakeRulesVersionEntry();
       final admittedBody = Uint8List.fromList(
         utf8.encode(
           jsonEncode({
+            'decisionFormat': 2,
             'event': ObjectId.of(utf8.encode('fake event')).hex,
             'by': 'rules',
-            'translatedEvent': {'case': 'something-else'},
+            'translatedEvent': {
+              'case': 'message-said',
+              'addressInExternalSystem': 'fake:address-unreadable',
+            },
             'startsMission': true,
             'startsTrajectory': true,
-            // Not a valid WhatMayLeaveThisMachine shape: readTrajectoryStart
-            // reads this as UnreadableTrajectoryEntry rather than rules.
-            'rules': <String, Object?>{},
+            // Not a valid TrajectoryMakeup shape: readForTrajectoryFollowers
+            // reads this as UnreadableForTrajectoryFollowers rather than a
+            // makeup.
+            'trajectoryMakeup': <String, Object?>{},
+            'startsTurn': true,
           }),
         ),
       );
@@ -598,16 +647,16 @@ void main() {
       final proposedId = EntryId.of(proposed.recorded);
 
       final entryIndex = EntryIndex();
-      final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
         LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) =>
-            const Allow.withNoPaths(by: DecidedBy.rules),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
         entryOn: entryIndex.entryOn,
       );
 
       unawaited(
         runAirlockService(
           subscribe: () => Stream.fromIterable([
+            rulesVersion,
             admitted,
             assigned,
             proposed,
@@ -640,15 +689,21 @@ void main() {
     'consider() decoded them before ActionProposedByAgentLoop.read ever '
     'got a chance to refuse them cleanly',
     () async {
+      final rulesVersion = _fakeRulesVersionEntry();
       final admittedBody = Uint8List.fromList(
         utf8.encode(
           jsonEncode({
+            'decisionFormat': 2,
             'event': ObjectId.of(utf8.encode('fake event')).hex,
             'by': 'rules',
-            'translatedEvent': {'case': 'something-else'},
+            'translatedEvent': {
+              'case': 'message-said',
+              'addressInExternalSystem': 'fake:address-utf8',
+            },
             'startsMission': true,
             'startsTrajectory': true,
-            'rules': _rulesJson,
+            'trajectoryMakeup': _makeupJson,
+            'startsTurn': true,
           }),
         ),
       );
@@ -681,16 +736,16 @@ void main() {
       final proposedId = EntryId.of(malformedProposed.recorded);
 
       final entryIndex = EntryIndex();
-      final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
         LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) =>
-            const Allow.withNoPaths(by: DecidedBy.rules),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
         entryOn: entryIndex.entryOn,
       );
 
       unawaited(
         runAirlockService(
           subscribe: () => Stream.fromIterable([
+            rulesVersion,
             admitted,
             assigned,
             malformedProposed,
@@ -727,10 +782,9 @@ void main() {
       );
 
       final entryIndex = EntryIndex();
-      final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
         LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) =>
-            const Allow.withNoPaths(by: DecidedBy.rules),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
         entryOn: entryIndex.entryOn,
       );
 
@@ -788,10 +842,9 @@ void main() {
       );
 
       final entryIndex = EntryIndex();
-      final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
         LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) =>
-            const Allow.withNoPaths(by: DecidedBy.rules),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
         entryOn: entryIndex.entryOn,
       );
 
@@ -831,22 +884,28 @@ void main() {
     'passes a trajectory\'s own replyEndpoint from its admitted entry to '
     'onTrajectoryStarted (infra task 215: the replyEndpoint:null gap)',
     () async {
+      final rulesVersion = _fakeRulesVersionEntry();
       final admittedBody = Uint8List.fromList(
         utf8.encode(
           jsonEncode({
+            'decisionFormat': 2,
             'event': ObjectId.of(utf8.encode('fake event')).hex,
             'by': 'rules',
-            'translatedEvent': {'case': 'something-else'},
-            'startsMission': true,
-            'startsTrajectory': true,
-            'rules': _rulesJson,
-            'replyEndpoint': {
-              'case': 'under-web-address',
-              'addressPrefix': {
-                'origin': 'https://smba.trafficmanager.net',
-                'pathPrefix': '/v3/conversations/c/activities/',
+            'translatedEvent': {
+              'case': 'message-said',
+              'addressInExternalSystem': 'fake:address-reply',
+              'replyEndpoint': {
+                'case': 'under-web-address',
+                'addressPrefix': {
+                  'origin': 'https://smba.trafficmanager.net',
+                  'pathPrefix': '/v3/conversations/c/activities/',
+                },
               },
             },
+            'startsMission': true,
+            'startsTrajectory': true,
+            'trajectoryMakeup': _makeupJson,
+            'startsTurn': true,
           }),
         ),
       );
@@ -858,17 +917,20 @@ void main() {
       final trajectoryId = TrajectoryId.of(admitted.recorded);
 
       final entryIndex = EntryIndex();
-      final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
         LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) =>
-            const Allow.withNoPaths(by: DecidedBy.rules),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
         entryOn: entryIndex.entryOn,
       );
 
       final started = Completer<(TrajectoryId, ReplyEndpoint?)>();
       unawaited(
         runAirlockService(
-          subscribe: () => Stream.fromIterable([admitted, const CaughtUp(null)]),
+          subscribe: () => Stream.fromIterable([
+            rulesVersion,
+            admitted,
+            const CaughtUp(null),
+          ]),
           airlock: airlock,
           driversFor: (_) => const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: true,
@@ -876,7 +938,7 @@ void main() {
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
           say: (_) {},
-          onTrajectoryStarted: (trajectory, replyEndpoint) {
+          onTrajectoryStarted: (trajectory, at, replyEndpoint) {
             if (!started.isCompleted) {
               started.complete((trajectory, replyEndpoint));
             }
@@ -904,20 +966,26 @@ void main() {
     'passes a Slack replyEndpoint through too, for its own grant to read '
     '(task 90: no longer narrowed to a web address here)',
     () async {
+      final rulesVersion = _fakeRulesVersionEntry();
       final admittedBody = Uint8List.fromList(
         utf8.encode(
           jsonEncode({
+            'decisionFormat': 2,
             'event': ObjectId.of(utf8.encode('fake slack event')).hex,
             'by': 'rules',
-            'translatedEvent': {'case': 'something-else'},
+            'translatedEvent': {
+              'case': 'message-said',
+              'addressInExternalSystem': 'fake:address-slack',
+              'replyEndpoint': {
+                'case': 'in-slack-conversation',
+                'origin': 'https://slack.com',
+                'channel': 'C1234567',
+              },
+            },
             'startsMission': true,
             'startsTrajectory': true,
-            'rules': _rulesJson,
-            'replyEndpoint': {
-              'case': 'in-slack-conversation',
-              'origin': 'https://slack.com',
-              'channel': 'C1234567',
-            },
+            'trajectoryMakeup': _makeupJson,
+            'startsTurn': true,
           }),
         ),
       );
@@ -929,17 +997,20 @@ void main() {
       final trajectoryId = TrajectoryId.of(admitted.recorded);
 
       final entryIndex = EntryIndex();
-      final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
         LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) =>
-            const Allow.withNoPaths(by: DecidedBy.rules),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
         entryOn: entryIndex.entryOn,
       );
 
       final started = Completer<(TrajectoryId, ReplyEndpoint?)>();
       unawaited(
         runAirlockService(
-          subscribe: () => Stream.fromIterable([admitted, const CaughtUp(null)]),
+          subscribe: () => Stream.fromIterable([
+            rulesVersion,
+            admitted,
+            const CaughtUp(null),
+          ]),
           airlock: airlock,
           driversFor: (_) => const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: true,
@@ -947,7 +1018,7 @@ void main() {
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
           say: (_) {},
-          onTrajectoryStarted: (trajectory, replyEndpoint) {
+          onTrajectoryStarted: (trajectory, at, replyEndpoint) {
             if (!started.isCompleted) {
               started.complete((trajectory, replyEndpoint));
             }
@@ -978,15 +1049,21 @@ void main() {
     'not refused, and decided for real once they arrive late (task 55, '
     'Case A)',
     () async {
+      final rulesVersion = _fakeRulesVersionEntry();
       final admittedBody = Uint8List.fromList(
         utf8.encode(
           jsonEncode({
+            'decisionFormat': 2,
             'event': ObjectId.of(utf8.encode('fake event')).hex,
             'by': 'rules',
-            'translatedEvent': {'case': 'something-else'},
+            'translatedEvent': {
+              'case': 'message-said',
+              'addressInExternalSystem': 'fake:address-casea',
+            },
             'startsMission': true,
             'startsTrajectory': true,
-            'rules': _rulesJson,
+            'trajectoryMakeup': _makeupJson,
+            'startsTurn': true,
           }),
         ),
       );
@@ -1026,10 +1103,9 @@ void main() {
       final proposedId = EntryId.of(proposed.recorded);
 
       final entryIndex = EntryIndex();
-      final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
         LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) =>
-            const Allow.withNoPaths(by: DecidedBy.rules),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
         entryOn: entryIndex.entryOn,
       );
 
@@ -1038,9 +1114,10 @@ void main() {
           // The suit arrives, then the proposal — with no rules at all yet.
           // The pre-task-55 behaviour (consider()'s no-rules branch
           // refusing immediately) would answer this Refused right here,
-          // before the admitted entry carrying its rules ever got a chance
+          // before the admitted entry carrying its makeup ever got a chance
           // to arrive.
           subscribe: () async* {
+            yield rulesVersion;
             yield assigned;
             yield proposed;
             yield const CaughtUp(null);
@@ -1120,6 +1197,7 @@ void main() {
         Uint8List.fromList(
           utf8.encode(
             jsonEncode({
+              'decisionFormat': 2,
               'by': 'person',
               'trajectory': trajectoryId.hex,
               'mission': mission.hex,
@@ -1131,10 +1209,9 @@ void main() {
       );
 
       final entryIndex = EntryIndex();
-      final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
         LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) =>
-            const Allow.withNoPaths(by: DecidedBy.rules),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
         entryOn: entryIndex.entryOn,
       );
 

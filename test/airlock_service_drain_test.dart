@@ -35,15 +35,16 @@ ObjectId _written(WriteResult result) => switch (result) {
   _ => throw StateError('not written: $result'),
 };
 
-final _rulesJson = {
-  'whatMayLeaveThisMachine': {
-    'modelSignInsCallsMayGoOutAs': <String>['nick-claude-team'],
-    'fetchesMayReach': <Object?>[],
-    'webRequestsMayReach': <Object?>[],
-    'programsNetwork': 'noNetworkOfTheirOwn',
-  },
+final _rulesVersionJson = {
+  'format': 'v1',
   'startingModel': {'signIn': 'nick-claude-team', 'model': 'claude-opus-5-5'},
-  'programsItMayRun': <String>[],
+  'people': <String, Object?>{},
+  'rules': <Object?>[],
+};
+
+final _makeupJson = {
+  'programsNetwork': 'noNetworkOfTheirOwn',
+  'programsItMayRun': <String>['dart'],
   'programsItNeeds': <String>[],
   'givenTools': <Object?>[],
 };
@@ -58,16 +59,30 @@ Future<(TrajectoryId, ObjectId, MissionId)> _admitAndAssign(
   LogbookWriter writer,
   String seed,
 ) async {
+  // The operator writes a rules-version entry before the docking station
+  // ever admits anything (is_docking_station_api 0.15.0's own doc on
+  // readForTrajectoryFollowers): a TrajectoryStarts read before any
+  // rules-version entry is unreadable. Harmless to write again per seed.
+  await writer.write(
+    Kind.parse('rules-version')!,
+    Uint8List.fromList(utf8.encode(jsonEncode(_rulesVersionJson))),
+  );
+
   const admittedKind = 'event-admitted-to-mission';
   final admittedBody = Uint8List.fromList(
     utf8.encode(
       jsonEncode({
+        'decisionFormat': 2,
         'event': ObjectId.of(utf8.encode('fake event $seed')).hex,
         'by': 'rules',
-        'translatedEvent': {'case': 'something-else'},
+        'translatedEvent': {
+          'case': 'message-said',
+          'addressInExternalSystem': 'fake:address-$seed',
+        },
         'startsMission': true,
         'startsTrajectory': true,
-        'rules': _rulesJson,
+        'trajectoryMakeup': _makeupJson,
+        'startsTurn': true,
       }),
     ),
   );
@@ -143,6 +158,7 @@ Future<void> _close(
     Uint8List.fromList(
       utf8.encode(
         jsonEncode({
+          'decisionFormat': 2,
           'by': 'person',
           'trajectory': trajectoryId.hex,
           'mission': mission.hex,
@@ -184,6 +200,7 @@ void main() {
   setUp(() async {
     harness = await LogbookServiceHarness.start(
       [
+        'rules-version',
         'event-admitted-to-mission',
         'users-assigned-to-trajectory',
         'action-proposed-by-agent-loop',
@@ -212,10 +229,9 @@ void main() {
     () async {
       final drain = StreamController<void>();
       final entryIndex = EntryIndex();
-      final airlock = Airlock<FlightRules, PlaceInTrajectory>(
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
         LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) =>
-            const Allow.withNoPaths(by: DecidedBy.rules),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
         entryOn: entryIndex.entryOn,
       );
 

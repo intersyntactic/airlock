@@ -14,6 +14,7 @@ import 'package:is_docking_station_api/trajectory_followers.dart'
         EventNotAdmittedRead,
         MissionEndedRead,
         NotADecision,
+        RulesVersionRead,
         TrajectoryClosedRead,
         TrajectoryStarts,
         UnreadableForTrajectoryFollowers,
@@ -213,15 +214,22 @@ String _reach(Reach reach) => switch (reach) {
   FetchesFromWeb(:final fetch) =>
     'fetches ${fetch.origin}${fetch.path} as ${fetch.signIn ?? 'no sign-in'}',
   RepliesToOwnConversation() => 'replies to its own conversation',
-  CallsTheModel(:final signIn, :final model) => 'asks $model as $signIn',
+  CallsTheModel(:final call) => 'asks the model, naming ${call.request}',
 };
 
 String _proposedRequest(ProposedRequest request) =>
     '${request.origin}${request.path} as ${request.signIn ?? 'no sign-in'}';
 
 String _decision(Decision decision) => switch (decision) {
-  Allow(:final by) => 'allow (by ${by?.name ?? 'no rule'})',
+  Allow(:final by) => 'allow (by ${_allowedBy(by)})',
   Deny(:final why, :final by) => 'deny (by ${by.name}): $why',
+};
+
+String _allowedBy(AllowedBy? by) => switch (by) {
+  null => 'no rule',
+  AllowedByRow(:final rule) => 'row ${rule.value}',
+  AllowedByStartingModel() => 'starting model',
+  AllowedByPerson() => 'the person',
 };
 
 Future<void> _delay(Duration duration) => Future<void>.delayed(duration);
@@ -235,6 +243,7 @@ Duration _backoff(int attempt) =>
     Duration(milliseconds: 200 << attempt.clamp(0, 7));
 
 final _admittedKind = Kind.parse('event-admitted-to-mission')!;
+final _rulesVersionKind = Kind.parse('rules-version')!;
 final _assignedKind = Kind.parse('users-assigned-to-trajectory')!;
 final _proposedKind = Kind.parse(ActionProposedByAgentLoop.kind)!;
 final _resultKind = Kind.parse(outcomeOfProposedActionKind)!;
@@ -248,6 +257,7 @@ final _trajectoryClosedKind = Kind.trajectoryClosed;
 /// rather than just denied the kinds it has no grant for.
 final kindsTheAirlockReads = {
   _admittedKind,
+  _rulesVersionKind,
   _assignedKind,
   _proposedKind,
   _resultKind,
@@ -418,7 +428,7 @@ final class _Buffered {
 /// chain ownership is confirmed live (infra-5e's `AIRLOCK_PROPOSALS_ENABLED`).
 Future<void> runAirlockService({
   required Stream<Subscribed> Function() subscribe,
-  required DecidesActionsAndWritesToTheLogbook<FlightRules, PlaceInTrajectory>
+  required DecidesActionsAndWritesToTheLogbook<TrajectoryMakeup, PlaceInTrajectory>
   airlock,
   required Drivers Function(Suit suit) driversFor,
   required bool proposalsEnabled,
@@ -426,16 +436,21 @@ Future<void> runAirlockService({
   required Future<void> Function(EntryId proposed, String why) writeRejection,
   required Future<void> Function(String line) writeLogbookEntry,
   required void Function(String line) say,
-  void Function(TrajectoryId trajectory, ReplyEndpoint? replyEndpoint)?
+  void Function(
+    TrajectoryId trajectory,
+    TrajectoryAddress? at,
+    ReplyEndpoint? replyEndpoint,
+  )?
   onTrajectoryStarted,
+  void Function(RulesVersion version)? onRulesVersion,
   WritesReplyRequests<RepliesUnderWebAddress>? webAddressReplies,
   PinnedBodyReplyWriters? pinnedBodyReplies,
   Stream<void> drainOn = const _WatchesProcessSigterm(),
 }) async {
-  final rulesOf = <TrajectoryId, FlightRules>{};
+  final rulesOf = <TrajectoryId, TrajectoryMakeup>{};
   final suitOf = <TrajectoryId, Suit>{};
   final trajectories =
-      <TrajectoryId, Trajectory<FlightRules, PlaceInTrajectory>>{};
+      <TrajectoryId, Trajectory<TrajectoryMakeup, PlaceInTrajectory>>{};
   final answered = <EntryId>{};
   final buffered = <_Buffered>[];
   var caughtUp = false;
@@ -458,31 +473,21 @@ Future<void> runAirlockService({
   // rather than only draining whoever happened to be waiting already.
   final deadTrajectory = <TrajectoryId, String>{};
 
-  Trajectory<FlightRules, PlaceInTrajectory>? build(TrajectoryId id) {
+  Trajectory<TrajectoryMakeup, PlaceInTrajectory>? build(TrajectoryId id) {
     final existing = trajectories[id];
     if (existing != null) return existing;
-    final rules = rulesOf[id];
+    final makeup = rulesOf[id];
     final suit = suitOf[id];
-    if (rules == null || suit == null) return null;
+    if (makeup == null || suit == null) return null;
     return trajectories[id] = Trajectory(
       id: id,
       drivers: driversFor(suit),
       airlock: airlock,
-      rules: rules,
+      makeup: makeup,
       suit: suit,
       webAddressReplies: webAddressReplies,
       pinnedBodyReplies: pinnedBodyReplies,
     );
-  }
-
-  FlightRules? parseRules(Object? json) {
-    final object = JsonObject.parse(json);
-    if (object == null) return null;
-    try {
-      return FlightRules.fromJson(object);
-    } on FormatException {
-      return null;
-    }
   }
 
   Future<void> consider(_Buffered entry) async {
@@ -630,24 +635,30 @@ Future<void> runAirlockService({
 
       case Entry(:final kind, :final id, recorded: final recorded)
           when kind == _admittedKind:
-        switch (readForTrajectoryFollowers<FlightRules>(
+        switch (readForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
           recorded,
-          rules: parseRules,
+          trajectoryMakeup: TrajectoryMakeup.fromJson,
+          rulesTable: RulesTable.fromJson,
         )) {
-          case TrajectoryStarts<FlightRules>(
+          case TrajectoryStarts<TrajectoryMakeup, RulesTable>(
             trajectory: final trajectoryId,
-            rules: final rules,
+            address: final address,
+            containingAddress: final containingAddress,
+            trajectoryMakeup: final makeup,
             replyEndpoint: final replyEndpoint,
           ):
-            rulesOf[trajectoryId] = rules;
-            onTrajectoryStarted?.call(trajectoryId, replyEndpoint);
+            rulesOf[trajectoryId] = makeup;
+            final at = (address: address, containingAddress: containingAddress);
+            onTrajectoryStarted?.call(trajectoryId, at, replyEndpoint);
             if (build(trajectoryId) != null) await releaseAwaiting(trajectoryId);
-          case EventGoesOnTrajectory<FlightRules>():
-          case EventJoinsMission<FlightRules>():
-          case EventNotAdmittedRead<FlightRules>():
-          case NotADecision<FlightRules>():
+          case EventGoesOnTrajectory<TrajectoryMakeup, RulesTable>():
+          case EventJoinsMission<TrajectoryMakeup, RulesTable>():
+          case EventNotAdmittedRead<TrajectoryMakeup, RulesTable>():
+          case NotADecision<TrajectoryMakeup, RulesTable>():
             break;
-          case UnreadableForTrajectoryFollowers<FlightRules>(:final why):
+          case UnreadableForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
+            :final why,
+          ):
             // is_docking_station_api's own doc on UnreadableForTrajectoryFollowers
             // says a rules-enforcing reader "must stop" here; safe to skip
             // instead specifically because this trajectory can never get real
@@ -662,12 +673,48 @@ Future<void> runAirlockService({
               TrajectoryId.of(recorded),
               'admitted entry unreadable: $why',
             );
-          case MissionEndedRead<FlightRules>():
-          case TrajectoryClosedRead<FlightRules>():
+          case MissionEndedRead<TrajectoryMakeup, RulesTable>():
+          case TrajectoryClosedRead<TrajectoryMakeup, RulesTable>():
+          case RulesVersionRead<TrajectoryMakeup, RulesTable>():
             // kind == _admittedKind, so readForTrajectoryFollowers only ever
             // reaches its event-admitted-to-mission branch here; that branch
-            // never returns either of these cases.
+            // never returns any of these cases.
             assert(false, 'event-admitted-to-mission entry read unexpectedly');
+        }
+
+      case Entry(:final kind, :final id, recorded: final recorded)
+          when kind == _rulesVersionKind:
+        switch (readForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
+          recorded,
+          trajectoryMakeup: TrajectoryMakeup.fromJson,
+          rulesTable: RulesTable.fromJson,
+        )) {
+          case RulesVersionRead<TrajectoryMakeup, RulesTable>(
+            version: final version,
+            table: final table,
+          ):
+            say('airlock service: rules version ${version.hex} in force');
+            onRulesVersion?.call(RulesVersion(version, table));
+          case UnreadableForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
+            :final why,
+          ):
+            // The follower API's own doc says a rules-enforcing reader must
+            // stop here: a rules version it skipped is a withdrawal it
+            // never saw. Logged, not silently skipped, so an operator sees
+            // every action from here on is refused with no rules entry.
+            final line = '${id.hex}: rules-version entry unreadable: $why';
+            say(line);
+            await writeLogbookEntry(line);
+          case TrajectoryStarts<TrajectoryMakeup, RulesTable>():
+          case EventGoesOnTrajectory<TrajectoryMakeup, RulesTable>():
+          case EventJoinsMission<TrajectoryMakeup, RulesTable>():
+          case EventNotAdmittedRead<TrajectoryMakeup, RulesTable>():
+          case NotADecision<TrajectoryMakeup, RulesTable>():
+          case MissionEndedRead<TrajectoryMakeup, RulesTable>():
+          case TrajectoryClosedRead<TrajectoryMakeup, RulesTable>():
+            // kind == _rulesVersionKind, so readForTrajectoryFollowers only
+            // ever reaches its rules-version branch here.
+            assert(false, 'rules-version entry read unexpectedly');
         }
 
       case Entry(:final kind, :final id, :final body)
@@ -691,19 +738,23 @@ Future<void> runAirlockService({
         // Trajectory already and takes trajectory-closed's effect (the
         // logbook refusing further writes on its chains) with no help
         // from this case.
-        final closed = switch (readForTrajectoryFollowers<FlightRules>(
+        final closed = switch (readForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
           recorded,
-          rules: parseRules,
+          trajectoryMakeup: TrajectoryMakeup.fromJson,
+          rulesTable: RulesTable.fromJson,
         )) {
-          TrajectoryClosedRead<FlightRules>(trajectory: final trajectory) =>
+          TrajectoryClosedRead<TrajectoryMakeup, RulesTable>(
+            trajectory: final trajectory,
+          ) =>
             trajectory,
-          TrajectoryStarts<FlightRules>() ||
-          EventGoesOnTrajectory<FlightRules>() ||
-          EventJoinsMission<FlightRules>() ||
-          EventNotAdmittedRead<FlightRules>() ||
-          MissionEndedRead<FlightRules>() ||
-          NotADecision<FlightRules>() ||
-          UnreadableForTrajectoryFollowers<FlightRules>() =>
+          TrajectoryStarts<TrajectoryMakeup, RulesTable>() ||
+          EventGoesOnTrajectory<TrajectoryMakeup, RulesTable>() ||
+          EventJoinsMission<TrajectoryMakeup, RulesTable>() ||
+          EventNotAdmittedRead<TrajectoryMakeup, RulesTable>() ||
+          MissionEndedRead<TrajectoryMakeup, RulesTable>() ||
+          NotADecision<TrajectoryMakeup, RulesTable>() ||
+          RulesVersionRead<TrajectoryMakeup, RulesTable>() ||
+          UnreadableForTrajectoryFollowers<TrajectoryMakeup, RulesTable>() =>
             null,
         };
         if (closed == null) {

@@ -10,7 +10,7 @@ import 'package:is_airlock_api/is_airlock_api.dart';
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart';
 import 'package:is_file_request_vocabulary/is_file_request_vocabulary.dart';
 import 'package:is_model_vocabulary/is_model_vocabulary.dart'
-    show AsksTheModel, ModelReply, ReplyArriving;
+    show AsksTheModel, ModelAndSignIn, ModelReply, ReplyArriving;
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
 import 'package:is_program_request_vocabulary/is_program_request_vocabulary.dart';
 import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart';
@@ -35,7 +35,7 @@ abstract interface class DecidesActionsAndWritesToTheLogbook<R, P> {
   /// so the airlock can read what holds for it now from its chain, such as
   /// the bot leased to it, at the moment of deciding; the decision names
   /// each entry it read in [Decision.reliedOn].
-  Future<Decision> decide(TrajectoryId trajectory, Reach reach, R rules);
+  Future<Decision> decide(TrajectoryId trajectory, Reach reach, R makeup);
 
   /// Keeps [decision] in the logbook. An action's driver is reached only
   /// once its decision is kept; an error thrown here ends the call.
@@ -109,7 +109,7 @@ final class Trajectory<R, P> {
     required this.id,
     required this._drivers,
     required this._airlock,
-    required this.rules,
+    required this.makeup,
     required this.suit,
     this._webAddressReplies,
     this._pinnedBodyReplies,
@@ -120,7 +120,7 @@ final class Trajectory<R, P> {
 
   /// Names this trajectory in every entry written for it.
   final TrajectoryId id;
-  final R rules;
+  final R makeup;
 
   /// The OS user this path's programs run as: the airlock service gives the
   /// path a program driver that runs as it. One per path, kept for the
@@ -166,11 +166,11 @@ final class Trajectory<R, P> {
     P place, {
     required EntryId proposed,
   }) async {
-    const stoppedByPerson = Deny('stopped', by: DecidedBy.person);
+    const stoppedByPerson = Deny(RefusedByPerson('stopped'));
     final reach = program.reachOf(input);
     var decision = stopped
         ? stoppedByPerson
-        : await _airlock.decide(id, reach, rules);
+        : await _airlock.decide(id, reach, makeup);
     // A stop that came while the airlock decided still wins.
     if (stopped) decision = stoppedByPerson;
     final decided = AirlockDecisionOnAction(
@@ -355,42 +355,58 @@ final class _ProgramsFor implements CarriesOutEachProgram {
 
   @override
   Future<Outcome<ModelReply>>? askTheModel(ModelCallNamingRequestEntry call) =>
-      switch (_trajectory._drivers.model) {
-        null => null,
-        final driver => _ask(driver, _trajectory, call, _report),
+      switch ((_trajectory._drivers.model, _allowed.grantedCall)) {
+        (null, _) => null,
+        (_, null) => Future.value(
+          const NothingRan('allowed with no call settings granted'),
+        ),
+        (final driver?, final granted?) =>
+          _ask(driver, _trajectory, call, granted.settings, _report),
       };
 
   @override
   Future<Outcome<List<PostedMessage>>>? replyToOwnConversation(
     ReplyContent content,
-  ) => switch ((_allowed.grantedReply, _trajectory._drivers.web)) {
-    (null, _) => Future.value(const NothingRan('allowed with no reply granted')),
-    (_, null) => null,
-    ((to: final RepliesUnderWebAddress to, :final asSignIn), final web?) =>
-      switch (_trajectory._webAddressReplies) {
+  ) {
+    final granted = _allowed.grantedReply;
+    if (granted == null) {
+      return Future.value(const NothingRan('allowed with no reply granted'));
+    }
+    final (to: endpoint, :asSignIn) = granted;
+    return switch (endpoint) {
+      final RepliesUnderWebAddress to => switch (_trajectory._drivers.web) {
         null => null,
-        final writer => _postReply(
-          to,
-          asSignIn,
-          writer.draw(to, _trajectory.id, content),
-          web,
-          writer.posted,
-          (id) => PostedUnderWebAddress.answering(to, id),
-        ),
+        final web => switch (_trajectory._webAddressReplies) {
+          null => null,
+          final writer => _postReply(
+            to,
+            asSignIn,
+            writer.draw(to, _trajectory.id, content),
+            web,
+            writer.posted,
+            (id) => PostedUnderWebAddress.answering(to, id),
+          ),
+        },
       },
-    ((to: final RepliesWithPinnedBodyFields to, :final asSignIn), final web?) =>
-      switch (_trajectory._pinnedBodyReplies?.writerFor(to)) {
+      final RepliesWithPinnedBodyFields to => switch (_trajectory._drivers.web) {
         null => null,
-        final writer => _postReply(
-          to,
-          asSignIn,
-          writer.draw(to, _trajectory.id, content),
-          web,
-          writer.posted,
-          (id) => PostedWithPinnedBodyFields.answering(to, id),
-        ),
+        final web => switch (_trajectory._pinnedBodyReplies?.writerFor(to)) {
+          null => null,
+          final writer => _postReply(
+            to,
+            asSignIn,
+            writer.draw(to, _trajectory.id, content),
+            web,
+            writer.posted,
+            (id) => PostedWithPinnedBodyFields.answering(to, id),
+          ),
+        },
       },
-  };
+      // No driver carries out a reply sent through a driver yet: airlock has
+      // no driver for RepliesThroughDriverToAddress's Drivers slot today.
+      RepliesThroughDriverToAddress() => null,
+    };
+  }
 }
 
 /// [writers], each claiming the addresses it writes replies to, so the
@@ -426,13 +442,16 @@ final class PinnedBodyReplyWriters {
 
 /// Asks [driver] the model [call] names, through [trajectory]'s own chain:
 /// reads the [ModelRequestFromPieces] and each of its pieces, joins each
-/// text, and hands the driver exactly those texts. Any piece missing, on
+/// text, and hands the driver exactly those texts, as the sign-in and
+/// model [settings] grants — the proposal names neither, so a call never
+/// goes out as anything but what the airlock allowed. Any piece missing, on
 /// another chain, or not joining to its hash refuses the call before the
 /// driver is reached.
 Future<Outcome<ModelReply>> _ask(
   AsksTheModel driver,
   Trajectory<Object?, Object?> trajectory,
   ModelCallNamingRequestEntry call,
+  ModelAndSignIn settings,
   void Function(DriverProgress progress) report,
 ) async {
   final ModelRequestFromPieces request;
@@ -470,8 +489,8 @@ Future<Outcome<ModelReply>> _ask(
     (_, NothingRan(:final why) || StoppedPartway(:final why)) => NothingRan(why),
     (Ran(output: final system), Ran(output: final text)) => await driver
         .askTheModel(
-          call.signIn,
-          call.model,
+          settings.signIn,
+          settings.model,
           system,
           text,
           report: (piece) => report(ModelReplyArriving(piece)),
@@ -544,7 +563,7 @@ Future<Outcome<String>> _bodyOf(
 /// posted; otherwise [StoppedPartway], with `done` the messages that
 /// posted, and its `why` naming a message whose fate is unknown.
 Future<Outcome<List<PostedMessage>>> _postReply<Id>(
-  ReplyEndpoint to,
+  WebReplyEndpoint to,
   SignIn signIn,
   List<ProposedRequest> drawn,
   CarriesOutWebRequests web,

@@ -17,6 +17,14 @@ import 'logbook_service_harness.dart';
 /// driver at all.
 final _wholeSite = PathPrefix.parse('/')!;
 
+/// What a fake `decide` names as having allowed a reach, standing in for a
+/// real rules-table row: this file's `rules` is a bare [String], never a
+/// real [RulesTable], so there is no real row to name.
+final _fakeRow = AllowedByRow(
+  RuleName.parse('fake-row')!,
+  rules: EntryId.of(Uint8List.fromList([0])),
+);
+
 /// A trajectory id, as the hash of some entry that started it. [seed]
 /// stands in for that entry's bytes; this test never reads a trajectory id
 /// back to anything, so what it hashes doesn't matter, only that it's
@@ -175,12 +183,12 @@ void main() {
   Decision defaultDecide(TrajectoryId trajectory, Reach reach, String rules) =>
       switch (reach) {
         FetchesFromWeb() =>
-          Allow(by: DecidedBy.rules, grantedPathPrefixes: [_wholeSite]),
+          Allow(by: _fakeRow, grantedPathPrefixes: [_wholeSite]),
         MakesWebRequests(:final requests) => Allow(
-          by: DecidedBy.rules,
+          by: _fakeRow,
           grantedPathPrefixes: List.filled(requests.length, _wholeSite),
         ),
-        _ => const Allow.withNoPaths(by: DecidedBy.rules),
+        _ => const Allow.withNoPaths(by: null),
       };
 
   Airlock<String, int> airlock({
@@ -212,7 +220,7 @@ void main() {
       model: null,
     ),
     airlock: a,
-    rules: rules,
+    makeup: rules,
     suit: Suit.parse('suit-1')!,
     webAddressReplies: webAddressReplies,
     pinnedBodyReplies: pinnedBodyReplies,
@@ -230,7 +238,7 @@ void main() {
     final a = airlock(
       decide: (trajectory, reach, rules) {
         decided = true;
-        return const Deny('no', by: DecidedBy.person);
+        return const Deny(RefusedByPerson('no'));
       },
     );
 
@@ -352,11 +360,11 @@ void main() {
     () async {
       final a = airlock(
         decide: (trajectory, reach, rules) => switch (reach) {
-          Reads() || Writes() => const Deny(
-            'no file driver on this machine',
-            by: DecidedBy.rules,
+          Reads() ||
+          Writes() => const Deny(
+            RefusedByRules('no file driver on this machine'),
           ),
-          _ => const Allow.withNoPaths(by: DecidedBy.rules),
+          _ => const Allow.withNoPaths(by: null),
         },
       );
       final trajectory = path(a);
@@ -396,7 +404,7 @@ void main() {
       final allowed = airlock();
       final denied = airlock(
         decide: (trajectory, reach, rules) =>
-            const Deny('no sign-in', by: DecidedBy.rules),
+            const Deny(RefusedByRules('no sign-in')),
       );
 
       Action<Object?> send(SignIn? signIn) =>
@@ -618,9 +626,9 @@ void main() {
           RepliesToOwnConversation() => Allow.toReplyTo(
             endpoint,
             asSignIn: signIn,
-            by: DecidedBy.rules,
+            by: _fakeRow,
           ),
-          _ => const Allow.withNoPaths(by: DecidedBy.rules),
+          _ => const Allow.withNoPaths(by: null),
         },
       );
       final trajectory = path(
@@ -664,9 +672,9 @@ void main() {
           RepliesToOwnConversation() => Allow.toReplyTo(
             endpoint,
             asSignIn: SignIn.parse('bot-sign-in')!,
-            by: DecidedBy.rules,
+            by: _fakeRow,
           ),
-          _ => const Allow.withNoPaths(by: DecidedBy.rules),
+          _ => const Allow.withNoPaths(by: null),
         },
       );
       // No pinnedBodyReplies writer passed to path(), so nothing can run this.
@@ -701,9 +709,9 @@ void main() {
           RepliesToOwnConversation() => Allow.toReplyTo(
             endpoint,
             asSignIn: signIn,
-            by: DecidedBy.rules,
+            by: _fakeRow,
           ),
-          _ => const Allow.withNoPaths(by: DecidedBy.rules),
+          _ => const Allow.withNoPaths(by: null),
         },
       );
       final trajectory = path(
@@ -754,9 +762,9 @@ void main() {
           RepliesToOwnConversation() => Allow.toReplyTo(
             endpoint,
             asSignIn: signIn,
-            by: DecidedBy.rules,
+            by: _fakeRow,
           ),
-          _ => const Allow.withNoPaths(by: DecidedBy.rules),
+          _ => const Allow.withNoPaths(by: null),
         },
       );
       final trajectory = path(
@@ -813,9 +821,9 @@ void main() {
           RepliesToOwnConversation() => Allow.toReplyTo(
             endpoint,
             asSignIn: signIn,
-            by: DecidedBy.rules,
+            by: _fakeRow,
           ),
-          _ => const Allow.withNoPaths(by: DecidedBy.rules),
+          _ => const Allow.withNoPaths(by: null),
         },
       );
       final trajectory = path(

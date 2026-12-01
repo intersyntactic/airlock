@@ -8,58 +8,101 @@ import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
 import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart'
     show ProposedRequest;
 
-/// Every production grant the airlock service makes, under the rules given
-/// to [decide] and the replyEndpoint [noteReplyEndpoint] recorded for the
-/// trajectory deciding: [Reads] and [Writes] are denied outright — there is
-/// no file driver to carry them out yet, and the per-suit-OS-user design
-/// that will decide their containment hasn't landed. A program is
-/// different — a suit on `sharesThisMachinesNetwork` reaches the internet,
-/// so which programs may start is itself the rule, checked against
-/// `FlightRules.allowsProgram`.
+/// The decision [AirlockAllowedCallSettingsChoice] entry this package has
+/// not yet started writing (task 128): no module writes a settings choice
+/// for the airlock to answer, so [GrantsReaches.decide] always passes a
+/// null `newestAllowedChoice` — the design's own answer to "no one has
+/// chosen" (`RulesVersion.callSettingsGrantFor`'s doc). This typedef exists
+/// only so the mapping below type-checks for every case
+/// [CallSettingsGrant] has, even though only [FromStartingModel] can ever
+/// fire until task 128 lands.
+typedef _CallChoiceDecision = ({
+  EntryId entry,
+  AirlockAllowedCallSettingsChoice allowed,
+});
+
+/// Every production grant the airlock service makes, under this
+/// trajectory's own [TrajectoryMakeup] (fixed at admission) and the live
+/// [RulesVersion] [noteRulesVersion] keeps current (the newest
+/// `rules-version` entry the service has read): [Reads] and [Writes] are
+/// denied outright — there is no file driver to carry them out yet, and
+/// the per-suit-OS-user design that will decide their containment hasn't
+/// landed. A program is different — a suit on `sharesThisMachinesNetwork`
+/// reaches the internet, so which programs may start is the trajectory's
+/// own makeup, checked against [TrajectoryMakeup.allowsProgram].
 ///
 /// Held in lib/, not bin/airlock_service.dart, so a test can reach it
 /// directly rather than only through the whole service.
 ///
-/// [noteReplyEndpoint] is called once per trajectory, when its own admitted
-/// entry is read (`runAirlockService`'s own `onTrajectoryStarted`): [decide]
-/// is given only a trajectory id, reach and rules by
+/// [noteTrajectoryStart] is called once per trajectory, when its own
+/// admitted entry is read (`runAirlockService`'s own `onTrajectoryStarted`):
+/// [decide] is given only a trajectory id, reach and makeup by
 /// [DecidesActionsAndWritesToTheLogbook]'s own interface, so the
-/// replyEndpoint a `ToOwnReplyEndpoint` grant needs is kept here, by
+/// conversation address and replyEndpoint a grant needs are kept here, by
 /// trajectory, rather than threaded through a signature this package does
 /// not own.
 final class GrantsReaches {
+  final _atOf = <TrajectoryId, TrajectoryAddress?>{};
   final _replyEndpointOf = <TrajectoryId, ReplyEndpoint?>{};
+  RulesVersion? _rulesVersion;
 
-  /// [trajectory]'s own replyEndpoint, read from the admitted entry that
-  /// started it — where replies to the event that opened it go, or null
-  /// when it named none.
-  void noteReplyEndpoint(TrajectoryId trajectory, ReplyEndpoint? replyEndpoint) {
+  /// [trajectory]'s own conversation address and replyEndpoint, read from
+  /// the admitted entry that started it.
+  void noteTrajectoryStart(
+    TrajectoryId trajectory, {
+    required TrajectoryAddress? at,
+    required ReplyEndpoint? replyEndpoint,
+  }) {
+    _atOf[trajectory] = at;
     _replyEndpointOf[trajectory] = replyEndpoint;
+  }
+
+  /// The newest `rules-version` entry the service has read, which every
+  /// decision beyond [Reads]/[Writes]/[Starts] is made under from now on.
+  void noteRulesVersion(RulesVersion version) {
+    _rulesVersion = version;
   }
 
   Decision decide(
     TrajectoryId trajectory,
     Reach reach,
-    FlightRules rules,
-  ) => switch (reach) {
-    Reads() ||
-    Writes() => const Deny('no file driver on this machine', by: DecidedBy.rules),
-    Starts(:final program) => rules.allowsProgram(program)
-        ? const Allow.withNoPaths(by: DecidedBy.rules)
-        : Deny('not granted: starts $program', by: DecidedBy.rules),
-    MakesWebRequests(:final requests) => grantEachWebRequest(
-      rules.whatMayLeaveThisMachine,
-      requests,
-      replyEndpoint: _replyEndpointOf[trajectory],
-    ),
-    FetchesFromWeb(:final origin, :final path, :final signIn) =>
-      grantFetch(rules.whatMayLeaveThisMachine, origin, path, signIn),
-    RepliesToOwnConversation() =>
-      grantReply(rules.whatMayLeaveThisMachine, _replyEndpointOf[trajectory]),
-    CallsTheModel(:final signIn) => rules.whatMayLeaveThisMachine.allowsModelCall(signIn)
-        ? const Allow.withNoPaths(by: DecidedBy.rules)
-        : Deny('not granted: model calls as $signIn', by: DecidedBy.rules),
-  };
+    TrajectoryMakeup makeup,
+  ) {
+    final at = _atOf[trajectory];
+    return switch (reach) {
+      Reads() ||
+      Writes() => const Deny(RefusedByRules('no file driver on this machine')),
+      Starts(:final program) => makeup.allowsProgram(program)
+          ? const Allow.withNoPaths(by: null)
+          : Deny(RefusedByRules('not granted: starts $program')),
+      MakesWebRequests(:final requests) => switch (_rulesVersion) {
+        null => const Deny(NoRulesEntry()),
+        final rulesVersion => _grantEachWebRequest(
+          rulesVersion,
+          requests,
+          replyEndpoint: _replyEndpointOf[trajectory],
+          at: at,
+        ),
+      },
+      FetchesFromWeb(:final origin, :final path, :final signIn) =>
+        switch (_rulesVersion) {
+          null => const Deny(NoRulesEntry()),
+          final rulesVersion =>
+            _grantFetch(rulesVersion, origin, path, signIn, at: at),
+        },
+      RepliesToOwnConversation() => switch (_rulesVersion) {
+        null => const Deny(NoRulesEntry()),
+        final rulesVersion =>
+          _grantReply(rulesVersion, _replyEndpointOf[trajectory], at: at),
+      },
+      CallsTheModel() => switch (_rulesVersion) {
+        null => const Deny(NoRulesEntry()),
+        final rulesVersion => Allow.toCallTheModel(
+          _callSettingsGranted(rulesVersion, at),
+        ),
+      },
+    };
+  }
 }
 
 /// Every one of [requests] granted together, in order: a [MakesWebRequests]
@@ -70,77 +113,126 @@ final class GrantsReaches {
 /// [replyEndpoint] is the trajectory's own, or null when it has none: it is
 /// what makes a [ToOwnReplyEndpoint] grant on some of [requests] matchable
 /// at all.
-Decision grantEachWebRequest(
-  WhatMayLeaveThisMachine rules,
+Decision _grantEachWebRequest(
+  RulesVersion rulesVersion,
   List<ProposedRequest> requests, {
   required ReplyEndpoint? replyEndpoint,
+  required TrajectoryAddress? at,
 }) {
   final prefixes = <PathPrefix>[];
+  RuleName? firstRow;
   for (final request in requests) {
-    switch (rules.webRequestsGrantFor(
+    switch (rulesVersion.webRequestsGrantFor(
       request.origin,
       request.path,
       request.signIn,
       leasedNow: const {},
       pooled: const {},
       replyEndpoint: replyEndpoint,
+      at: at,
     )) {
       case null:
-        return Deny(
-          'not granted: ${request.origin} as ${request.signIn ?? 'no sign-in'}',
-          by: DecidedBy.rules,
-        );
-      case (grant: _, grantedPathPrefix: final prefix):
+        return Deny(NoRowCovers(rules: rulesVersion.entry));
+      case (row: final row, version: _, grant: _, grantedPathPrefix: final prefix):
+        firstRow ??= row;
         prefixes.add(prefix);
     }
   }
-  return Allow(by: DecidedBy.rules, grantedPathPrefixes: prefixes);
+  return Allow(
+    by: AllowedByRow(firstRow!, rules: rulesVersion.entry),
+    reliedOn: [rulesVersion.entry],
+    grantedPathPrefixes: prefixes,
+  );
 }
 
-/// Whether [rules] lets a reply go to [replyEndpoint], the trajectory's own:
-/// denied outright with no endpoint, since there is nowhere granted to post
-/// to; otherwise [Allow.toReplyTo] as whichever sign-in
-/// [WhatMayLeaveThisMachine.signInForReply] lets it go as, or denied when
-/// none can.
-Decision grantReply(WhatMayLeaveThisMachine rules, ReplyEndpoint? replyEndpoint) {
+/// Whether [rulesVersion] lets a reply go to [replyEndpoint], the
+/// trajectory's own: denied outright with no endpoint, since there is
+/// nowhere granted to post to; otherwise [Allow.toReplyTo] the confined
+/// destination [RulesVersion.replyGrantFor] answers, never an endpoint this
+/// package builds itself.
+Decision _grantReply(
+  RulesVersion rulesVersion,
+  ReplyEndpoint? replyEndpoint, {
+  required TrajectoryAddress? at,
+}) {
   if (replyEndpoint == null) {
     return const Deny(
-      'not granted: no reply endpoint for this trajectory',
-      by: DecidedBy.rules,
+      RefusedByRules('no reply endpoint for this trajectory'),
     );
   }
-  final signIn = rules.signInForReply(
+  final grant = rulesVersion.replyGrantFor(
     replyEndpoint: replyEndpoint,
     leasedNow: const {},
     pooled: const {},
+    at: at,
   );
-  if (signIn == null) {
-    return Deny('not granted: no sign-in to reply as', by: DecidedBy.rules);
+  if (grant == null) {
+    return const Deny(RefusedByRules('no sign-in to reply as'));
   }
-  return Allow.toReplyTo(replyEndpoint, asSignIn: signIn, by: DecidedBy.rules);
+  return Allow.toReplyTo(
+    grant.to,
+    asSignIn: grant.signIn,
+    by: AllowedByRow(grant.row, rules: grant.version),
+    reliedOn: [grant.version],
+  );
 }
 
-/// Whether [rules] grants a fetch to [path] on [origin] as [signIn].
+/// Whether [rulesVersion] grants a fetch to [path] on [origin] as [signIn].
 /// Nothing is relied on beyond the rules yet: `leasedNow` and `pooled` are
 /// both empty until loop_launcher's lease-tracking entries exist (task 49).
-Decision grantFetch(
-  WhatMayLeaveThisMachine rules,
+Decision _grantFetch(
+  RulesVersion rulesVersion,
   Origin origin,
   WebPath path,
-  SignIn? signIn,
-) => switch (rules.fetchGrantFor(
+  SignIn? signIn, {
+  required TrajectoryAddress? at,
+}) => switch (rulesVersion.fetchGrantFor(
   origin,
   path,
   signIn,
   leasedNow: const {},
   pooled: const {},
+  at: at,
 )) {
-  null => Deny(
-    'not granted: $origin as ${signIn ?? 'no sign-in'}',
-    by: DecidedBy.rules,
-  ),
-  (grant: _, grantedPathPrefix: final prefix) => Allow(
-    by: DecidedBy.rules,
-    grantedPathPrefixes: [prefix],
-  ),
+  null => Deny(NoRowCovers(rules: rulesVersion.entry)),
+  (row: final row, version: _, grant: _, grantedPathPrefix: final prefix) =>
+    Allow(
+      by: AllowedByRow(row, rules: rulesVersion.entry),
+      reliedOn: [rulesVersion.entry],
+      grantedPathPrefixes: [prefix],
+    ),
 };
+
+/// What an allowed [CallsTheModel] goes out as: the person's newest allowed
+/// choice, once task 128 builds tracking it, or [rulesVersion]'s starting
+/// model until then — [RulesVersion.callSettingsGrantFor]'s own answer to
+/// "no one has chosen" when given a null `newestAllowedChoice`, which is
+/// every call today.
+CallSettingsGranted _callSettingsGranted(
+  RulesVersion rulesVersion,
+  TrajectoryAddress? at,
+) {
+  final granted = rulesVersion.callSettingsGrantFor<_CallChoiceDecision>(
+    newestAllowedChoice: null,
+    at: at,
+  );
+  return switch (granted) {
+    FromStartingModel(:final version, :final startingModel) =>
+      CallGoesAsStartingModel(startingModel, rules: version),
+    ChosenUnderRow(
+      decision: (entry: final entry, allowed: final allowed),
+      version: final version,
+    ) =>
+      CallGoesAsChoice.of(allowed, decision: entry, rules: version),
+    WithdrawnToStartingModel(
+      decision: (entry: final entry, allowed: _),
+      version: final version,
+      startingModel: final startingModel,
+    ) =>
+      CallGoesAsStartingModelAfterWithdrawal(
+        startingModel,
+        withdrawn: entry,
+        rules: version,
+      ),
+  };
+}
