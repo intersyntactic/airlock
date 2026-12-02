@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.9.0
+
+Migrates to live rules: `is_flight_rules` ^0.15.0 (breaking) and
+`is_airlock_api` ^0.28.0. `RulesVersion` is now held as live mutable
+state in `GrantsReaches`, kept current by a `noteRulesVersion`
+callback as each `rules-version` entry arrives, rather than one fixed
+table read at startup. `is_docking_station_api` bumps to ^0.15.0 and
+`is_conversation_vocabulary` to ^0.3.0 (its reply-endpoint split).
+`CallsTheModel` ships with `newestAllowedChoice` always `null` —
+correct until a module starts writing a settings choice (task 128).
+
+Subscribes to the logbook by name (`kindsTheAirlockReads`), not `*`,
+ahead of the logbook's own read-grant-by-kind enforcement. An allowed
+`Reads`/`Writes` is now denied outright at `decide()` time instead of
+granted unconditionally, fixing a live hang (there is no file driver
+on this machine yet). Adds a CI workflow running analyze, test and a
+publish dry run.
+
+`is_teams_module` moves from a git dependency to `^0.0.27` on pub.dev
+(same code as the git ref it replaces), clearing the publish dry
+run's only failure. Stops hashing `EntryId.of(recorded)` for a
+proposal's wire identity, reading `EntryId.parse(id.hex)` off the
+logbook's own `Entry.id` instead — `is_shapes` is removing
+`EntryId.of`.
+
 ## 0.8.0
 
 Locks `checked_json` to 0.4.2 (0.4.0 overran the stack on deeply
