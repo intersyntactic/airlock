@@ -8,6 +8,7 @@ import 'package:is_logbook_client/is_logbook_client.dart';
 import 'package:is_shapes/is_shapes.dart' show MissionId;
 import 'package:test/test.dart';
 
+import 'fake_ids.dart';
 import 'logbook_service_harness.dart';
 
 /// The bytes of every entry the harness's logbook holds, in order — same
@@ -90,8 +91,8 @@ Future<(TrajectoryId, ObjectId, MissionId)> _admitAndAssign(
     ...utf8.encode('$admittedKind\n-\n'),
     ...admittedBody,
   ]);
-  final trajectoryId = TrajectoryId.of(admittedObject);
-  final mission = MissionId.of(admittedObject);
+  final trajectoryId = fakeTrajectoryId(admittedObject);
+  final mission = fakeMissionId(admittedObject);
   await writer.write(Kind.parse(admittedKind)!, admittedBody);
 
   final assignedHash = _written(
@@ -142,7 +143,7 @@ Future<(EntryId, TrajectoryId, MissionId)> _propose(
     proposedBody,
     previous: assignedHash,
   );
-  final proposed = EntryId.of(
+  final proposed = fakeEntryId(
     Uint8List.fromList([
       ...utf8.encode(
         '${ActionProposedByAgentLoop.kind}\n${assignedHash.hex}\n',

@@ -11,11 +11,11 @@ import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
         RepliesWithPinnedBodyFields,
         ReplyEndpoint;
 import 'package:is_logbook_client/is_logbook_client.dart';
-import 'package:is_shapes/is_shapes.dart' show MissionId;
 import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
     show AddressPrefix, Origin, PathPrefix, WebPath;
 import 'package:test/test.dart';
 
+import 'fake_ids.dart';
 import 'logbook_service_harness.dart';
 
 /// Every [skippedMalformedEntryKind] line in [harness]'s logbook so far,
@@ -159,7 +159,7 @@ Future<(TrajectoryId, ObjectId)> _admitAndAssign(
     ...utf8.encode('$admittedKind\n-\n'),
     ...admittedBody,
   ]);
-  final trajectoryId = TrajectoryId.of(admittedObject);
+  final trajectoryId = fakeTrajectoryId(admittedObject);
   await writer.write(Kind.parse(admittedKind)!, admittedBody);
 
   final assignedHash = _written(
@@ -169,7 +169,7 @@ Future<(TrajectoryId, ObjectId)> _admitAndAssign(
         utf8.encode(
           jsonEncode({
             'trajectory': trajectoryId.hex,
-            'mission': MissionId.of(admittedObject).hex,
+            'mission': fakeMissionId(admittedObject).hex,
             'loopUser': 'loop-1',
             'suit': suit,
           }),
@@ -208,7 +208,7 @@ Future<EntryId> _propose(
     proposedBody,
     previous: assignedHash,
   );
-  return EntryId.of(
+  return fakeEntryId(
     Uint8List.fromList([
       ...utf8.encode(
         '${ActionProposedByAgentLoop.kind}\n${assignedHash.hex}\n',
@@ -302,7 +302,7 @@ Future<EntryId> _proposeReadAtRealPlace(
     proposedBody,
     previous: assignedHash,
   );
-  return EntryId.of(
+  return fakeEntryId(
     Uint8List.fromList([
       ...utf8.encode(
         '${ActionProposedByAgentLoop.kind}\n${assignedHash.hex}\n',
@@ -945,13 +945,13 @@ void main() {
         null,
         admittedBody,
       );
-      final trajectoryId = TrajectoryId.of(admitted.recorded);
+      final trajectoryId = fakeTrajectoryId(admitted.recorded);
 
       final assignedBody = Uint8List.fromList(
         utf8.encode(
           jsonEncode({
             'trajectory': trajectoryId.hex,
-            'mission': MissionId.of(admitted.recorded).hex,
+            'mission': fakeMissionId(admitted.recorded).hex,
             'loopUser': 'loop-1',
             'suit': 'suit-1',
           }),
@@ -973,7 +973,7 @@ void main() {
         proposedBody,
         trajectory: trajectoryId,
       );
-      final proposedId = EntryId.of(proposed.recorded);
+      final proposedId = fakeEntryId(proposed.recorded);
 
       final entryIndex = EntryIndex();
       final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
@@ -1041,13 +1041,13 @@ void main() {
       null,
       admittedBody,
     );
-    final trajectoryId = TrajectoryId.of(admitted.recorded);
+    final trajectoryId = fakeTrajectoryId(admitted.recorded);
 
     final assignedBody = Uint8List.fromList(
       utf8.encode(
         jsonEncode({
           'trajectory': trajectoryId.hex,
-          'mission': MissionId.of(admitted.recorded).hex,
+          'mission': fakeMissionId(admitted.recorded).hex,
           'loopUser': 'loop-1',
           'suit': 'suit-1',
         }),
@@ -1066,7 +1066,7 @@ void main() {
       Uint8List.fromList([0xFF, 0xFE, 0x00]),
       trajectory: trajectoryId,
     );
-    final proposedId = EntryId.of(malformedProposed.recorded);
+    final proposedId = fakeEntryId(malformedProposed.recorded);
 
     final entryIndex = EntryIndex();
     final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
@@ -1110,7 +1110,7 @@ void main() {
       outcomeOfProposedActionKind,
       null,
       Uint8List.fromList([0xFF, 0xFE, 0x00]),
-      trajectory: TrajectoryId.of(
+      trajectory: fakeTrajectoryId(
         utf8.encode('fake trajectory for malformed result'),
       ),
     );
@@ -1166,8 +1166,9 @@ void main() {
         Uint8List.fromList(
           utf8.encode(
             jsonEncode({
-              'trajectory': TrajectoryId.of(utf8.encode('fake trajectory')).hex,
-              'mission': MissionId.of(utf8.encode('fake mission')).hex,
+              'trajectory': fakeTrajectoryId(utf8.encode('fake trajectory'))
+                  .hex,
+              'mission': fakeMissionId(utf8.encode('fake mission')).hex,
               'loopUser': 'loop-1',
             }),
           ),
@@ -1249,7 +1250,7 @@ void main() {
         null,
         admittedBody,
       );
-      final trajectoryId = TrajectoryId.of(admitted.recorded);
+      final trajectoryId = fakeTrajectoryId(admitted.recorded);
 
       final entryIndex = EntryIndex();
       final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
@@ -1329,7 +1330,7 @@ void main() {
       null,
       admittedBody,
     );
-    final trajectoryId = TrajectoryId.of(admitted.recorded);
+    final trajectoryId = fakeTrajectoryId(admitted.recorded);
 
     final entryIndex = EntryIndex();
     final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
@@ -1403,13 +1404,13 @@ void main() {
       null,
       admittedBody,
     );
-    final trajectoryId = TrajectoryId.of(admitted.recorded);
+    final trajectoryId = fakeTrajectoryId(admitted.recorded);
 
     final assignedBody = Uint8List.fromList(
       utf8.encode(
         jsonEncode({
           'trajectory': trajectoryId.hex,
-          'mission': MissionId.of(admitted.recorded).hex,
+          'mission': fakeMissionId(admitted.recorded).hex,
           'loopUser': 'loop-1',
           'suit': 'suit-1',
         }),
@@ -1431,7 +1432,7 @@ void main() {
       proposedBody,
       trajectory: trajectoryId,
     );
-    final proposedId = EntryId.of(proposed.recorded);
+    final proposedId = fakeEntryId(proposed.recorded);
 
     final entryIndex = EntryIndex();
     final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
@@ -1490,10 +1491,10 @@ void main() {
   test('a trajectory that closes before it ever got rules or suit refuses '
       'what it was holding, rather than leaving it waiting forever (task 55, '
       'Case A)', () async {
-    final trajectoryId = TrajectoryId.of(
+    final trajectoryId = fakeTrajectoryId(
       utf8.encode('fake trajectory that never gets rules'),
     );
-    final mission = MissionId.of(utf8.encode('fake mission'));
+    final mission = fakeMissionId(utf8.encode('fake mission'));
 
     final assigned = _fakeEntry(
       'users-assigned-to-trajectory',
@@ -1519,7 +1520,7 @@ void main() {
       ),
       trajectory: trajectoryId,
     );
-    final proposedId = EntryId.of(proposed.recorded);
+    final proposedId = fakeEntryId(proposed.recorded);
 
     final closed = _fakeEntry(
       'trajectory-closed',
