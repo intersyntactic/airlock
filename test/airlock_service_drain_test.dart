@@ -116,7 +116,10 @@ Future<(EntryId, TrajectoryId, MissionId)> _propose(
   LogbookWriter writer,
   String seed,
 ) async {
-  final (trajectoryId, assignedHash, mission) = await _admitAndAssign(writer, seed);
+  final (trajectoryId, assignedHash, mission) = await _admitAndAssign(
+    writer,
+    seed,
+  );
   final proposedBody = Uint8List.fromList(
     // [turn, intent, action]: the one PlaceInTrajectory shape this test
     // can build without its library-private wire tags for the other two.
@@ -128,7 +131,9 @@ Future<(EntryId, TrajectoryId, MissionId)> _propose(
         'program': 'start',
         'executable': 'dart',
         'place': [0, 0, 0],
-        'input': {'args': [seed]},
+        'input': {
+          'args': [seed],
+        },
       }),
     ),
   );
@@ -139,7 +144,9 @@ Future<(EntryId, TrajectoryId, MissionId)> _propose(
   );
   final proposed = EntryId.of(
     Uint8List.fromList([
-      ...utf8.encode('${ActionProposedByAgentLoop.kind}\n${assignedHash.hex}\n'),
+      ...utf8.encode(
+        '${ActionProposedByAgentLoop.kind}\n${assignedHash.hex}\n',
+      ),
       ...proposedBody,
     ]),
   );
@@ -195,7 +202,9 @@ Future<({EntryId proposed, Object? result})?> _awaitAnswer(
 
 void main() {
   late LogbookServiceHarness harness;
-  final realUid = int.parse(Process.runSync('id', ['-u']).stdout.toString().trim());
+  final realUid = int.parse(
+    Process.runSync('id', ['-u']).stdout.toString().trim(),
+  );
 
   setUp(() async {
     harness = await LogbookServiceHarness.start(
@@ -238,11 +247,13 @@ void main() {
       final serviceDone = runAirlockService(
         subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
         airlock: airlock,
-        driversFor: (_) => const (files: null, programs: null, web: null, model: null),
+        driversFor: (_) =>
+            const (files: null, programs: null, web: null, model: null),
         proposalsEnabled: true,
         entryIndex: entryIndex,
         writeRejection: airlock.writeRejection,
         writeLogbookEntry: airlock.writeLogbookEntry,
+        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
         say: (_) {},
         drainOn: drain.stream,
       );
@@ -253,7 +264,11 @@ void main() {
         'before',
       );
       final beforeAnswer = await _awaitAnswer(harness, before);
-      expect(beforeAnswer, isNotNull, reason: 'a proposal before draining should still answer');
+      expect(
+        beforeAnswer,
+        isNotNull,
+        reason: 'a proposal before draining should still answer',
+      );
       await _close(writer, beforeTrajectory, beforeMission);
 
       drain.add(null);

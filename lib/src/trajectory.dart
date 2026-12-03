@@ -51,15 +51,18 @@ abstract interface class DecidesActionsAndWritesToTheLogbook<R, P> {
     required Object? resultAsJson,
   });
 
-  /// Keeps [decision]'s grant to the file driver: a new
+  /// Keeps [decision]'s grant to the file driver for [suit]: a new
   /// [fileRequestGrantedKind] entry extending its chain, naming [request]
-  /// (`is_file_request_vocabulary`'s own [encodeFileRequest]). An allowed
+  /// (`is_file_request_vocabulary`'s own [encodeFileRequest]) and [suit],
+  /// so the driver serving it can filter on that one field. An allowed
   /// [Reads] or [Writes] takes this path instead of [writeResult]'s: the
-  /// grant names no result, since a program outside this service carries
-  /// the request out and writes the real outcome on its own chain. An
-  /// error thrown here ends the call, same as [writeDecision].
+  /// grant names no result, since the file driver carries the request out
+  /// and writes the real outcome itself (file_driver's own design,
+  /// "file-grants-through-the-logbook"). An error thrown here ends the
+  /// call, same as [writeDecision].
   Future<void> writeFileGrant(
     AirlockDecisionOnAction<P> decision,
+    Suit suit,
     FileRequest request,
   );
 
@@ -75,21 +78,25 @@ abstract interface class DecidesActionsAndWritesToTheLogbook<R, P> {
 
 /// The kind of the logbook entry [DecidesActionsAndWritesToTheLogbook.writeFileGrant]
 /// writes: an allowed file action, granted to the file driver but not yet
-/// carried out. A separate program (file_driver's own design,
-/// "file-request-granted") delivers it to that trajectory's suit and
-/// writes the real outcome on the same chain; this entry carries none.
+/// carried out. Only `suit-N`'s own driver answers it, by subscribing to
+/// the logbook itself (file_driver's own design,
+/// "file-grants-through-the-logbook") — there is no socket into it.
 const fileRequestGrantedKind = 'file-request-granted';
 
-/// [proposed] and [request] as [fileRequestGrantedKind]'s body. Names
-/// neither trajectory nor suit: the grant extends the decision's own
-/// fresh chain, which no trajectory owns (a trajectory's chain takes
-/// entries only from its loop user, so the decision cannot attach), and
-/// `Entry.trajectory` is therefore null for it. The file grant feed
-/// (file_driver's own design, "a grant has no trajectory stamp") finds a
-/// grant's trajectory through [proposed] instead, the same way
-/// loop-launcher's `TrajectoryRouter` routes an outcome.
-Object? fileRequestGrantedToJson(EntryId proposed, FileRequest request) => {
+/// [proposed], [suit] and [request] as [fileRequestGrantedKind]'s body.
+/// Names no trajectory: the grant extends the decision's own fresh chain,
+/// which no trajectory owns (a trajectory's chain takes entries only from
+/// its loop user, so the decision cannot attach), and `Entry.trajectory`
+/// is therefore null for it. [suit] is the proposal's own trajectory's
+/// suit, so a driver filters on that one field and never follows a grant
+/// back to its trajectory.
+Object? fileRequestGrantedToJson(
+  EntryId proposed,
+  Suit suit,
+  FileRequest request,
+) => {
   'proposed': proposed.hex,
+  'suit': suit.name,
   'request': encodeFileRequest(request),
 };
 
@@ -104,6 +111,13 @@ Object? fileRequestGrantedToJson(EntryId proposed, FileRequest request) => {
 /// [webAddressReplies] and [pinnedBodyReplies] are the modules' writers
 /// that draw a reply's web requests, for each kind of reply endpoint; a
 /// reply to an endpoint this trajectory has no writer for runs nothing.
+///
+/// [suitIsServing] is the airlock service's own live state (which suits a
+/// `file-driver-serving` entry names, not yet matched by a
+/// `file-driver-stopped`), reached for at every file action's decide
+/// time rather than assumed: a grant with no driver to answer it would
+/// leave the loop waiting forever, same stall as
+/// https://github.com/intersyntactic/airlock/issues/65.
 final class Trajectory<R, P> {
   Trajectory({
     required this.id,
@@ -111,12 +125,14 @@ final class Trajectory<R, P> {
     required this._airlock,
     required this.makeup,
     required this.suit,
+    required this._suitIsServing,
     this._webAddressReplies,
     this._pinnedBodyReplies,
   });
 
   final WritesReplyRequests<RepliesUnderWebAddress>? _webAddressReplies;
   final PinnedBodyReplyWriters? _pinnedBodyReplies;
+  final bool Function(Suit suit) _suitIsServing;
 
   /// Names this trajectory in every entry written for it.
   final TrajectoryId id;
@@ -150,9 +166,11 @@ final class Trajectory<R, P> {
   Stream<AirlockDecisionOnAction<P>> get decisions => _decisions.stream;
 
   /// Each action's result, or why it was refused, once the logbook has kept
-  /// it, with the decision it follows. An allowed [Reads] or [Writes] never
-  /// appears here: its decision is granted to the file driver instead, and
-  /// [decisions] is the only stream that sees it.
+  /// it, with the decision it follows. An allowed [Reads] or [Writes] with
+  /// a serving driver never appears here: its decision is granted to the
+  /// file driver instead, and [decisions] is the only stream that sees it.
+  /// One with no driver serving its suit appears here as [NothingRan], the
+  /// same as a [Deny].
   Stream<({AirlockDecisionOnAction<P> decision, Outcome<Object?> result})>
   get results => _results.stream;
 
@@ -185,14 +203,24 @@ final class Trajectory<R, P> {
     if (decision case Allow()) {
       final fileRequest = _fileRequestFor(reach);
       if (fileRequest != null) {
-        // A file action takes its own path, not carriedOutBy's: the file
-        // driver runs as the suit's own user, reached only through the
-        // logbook, so this writes the grant and returns, with no result
-        // of its own (file_driver's "a grant is its own path" design).
-        await _airlock.writeFileGrant(decided, fileRequest);
-        return NothingRan(
-          'granted to the file driver; its outcome follows on the logbook',
-        );
+        if (_suitIsServing(suit)) {
+          // A file action takes its own path, not carriedOutBy's: the
+          // file driver runs as the suit's own user, reached only
+          // through the logbook, so this writes the grant and returns,
+          // with no result of its own (file_driver's own design,
+          // "file-grants-through-the-logbook").
+          await _airlock.writeFileGrant(decided, suit, fileRequest);
+          return NothingRan(
+            'granted to the file driver; its outcome follows on the logbook',
+          );
+        }
+        // No driver is serving this suit — granting would leave the loop
+        // waiting forever, the stall in airlock issue #65. Answered the
+        // same way a Deny would be, through the ordinary result path
+        // below, rather than through a grant nothing will ever take.
+        final Outcome<O> result = NothingRan('no file driver is serving $suit');
+        await _written(decided, result, program);
+        return result;
       }
     }
     final Outcome<O> result;
@@ -360,8 +388,13 @@ final class _ProgramsFor implements CarriesOutEachProgram {
         (_, null) => Future.value(
           const NothingRan('allowed with no call settings granted'),
         ),
-        (final driver?, final granted?) =>
-          _ask(driver, _trajectory, call, granted.settings, _report),
+        (final driver?, final granted?) => _ask(
+          driver,
+          _trajectory,
+          call,
+          granted.settings,
+          _report,
+        ),
       };
 
   @override
@@ -388,20 +421,21 @@ final class _ProgramsFor implements CarriesOutEachProgram {
           ),
         },
       },
-      final RepliesWithPinnedBodyFields to => switch (_trajectory._drivers.web) {
-        null => null,
-        final web => switch (_trajectory._pinnedBodyReplies?.writerFor(to)) {
+      final RepliesWithPinnedBodyFields to =>
+        switch (_trajectory._drivers.web) {
           null => null,
-          final writer => _postReply(
-            to,
-            asSignIn,
-            writer.draw(to, _trajectory.id, content),
-            web,
-            writer.posted,
-            (id) => PostedWithPinnedBodyFields.answering(to, id),
-          ),
+          final web => switch (_trajectory._pinnedBodyReplies?.writerFor(to)) {
+            null => null,
+            final writer => _postReply(
+              to,
+              asSignIn,
+              writer.draw(to, _trajectory.id, content),
+              web,
+              writer.posted,
+              (id) => PostedWithPinnedBodyFields.answering(to, id),
+            ),
+          },
         },
-      },
       // No driver carries out a reply sent through a driver yet: airlock has
       // no driver for RepliesThroughDriverToAddress's Drivers slot today.
       RepliesThroughDriverToAddress() => null,
@@ -425,7 +459,8 @@ final class PinnedBodyReplyWriters {
   static PinnedBodyReplyWriters? of(
     Iterable<WritesPinnedBodyReplyRequests> writers,
   ) {
-    final byAddress = <({Origin origin, WebPath path}), WritesPinnedBodyReplyRequests>{};
+    final byAddress =
+        <({Origin origin, WebPath path}), WritesPinnedBodyReplyRequests>{};
     for (final writer in writers) {
       for (final address in writer.addresses) {
         if (byAddress.containsKey(address)) return null;
@@ -455,7 +490,11 @@ Future<Outcome<ModelReply>> _ask(
   void Function(DriverProgress progress) report,
 ) async {
   final ModelRequestFromPieces request;
-  switch (await _bodyOf(trajectory, call.request, ModelRequestFromPieces.kind)) {
+  switch (await _bodyOf(
+    trajectory,
+    call.request,
+    ModelRequestFromPieces.kind,
+  )) {
     case NothingRan(:final why) || StoppedPartway(:final why):
       return NothingRan(why);
     case Ran(output: final text):
@@ -486,15 +525,18 @@ Future<Outcome<ModelReply>> _ask(
   final asked = await joined(request.request);
   return switch ((systemPrompt, asked)) {
     (NothingRan(:final why) || StoppedPartway(:final why), _) ||
-    (_, NothingRan(:final why) || StoppedPartway(:final why)) => NothingRan(why),
-    (Ran(output: final system), Ran(output: final text)) => await driver
-        .askTheModel(
-          settings.signIn,
-          settings.model,
-          system,
-          text,
-          report: (piece) => report(ModelReplyArriving(piece)),
-        ),
+    (
+      _,
+      NothingRan(:final why) || StoppedPartway(:final why),
+    ) => NothingRan(why),
+    (Ran(output: final system), Ran(output: final text)) =>
+      await driver.askTheModel(
+        settings.signIn,
+        settings.model,
+        system,
+        text,
+        report: (piece) => report(ModelReplyArriving(piece)),
+      ),
   };
 }
 

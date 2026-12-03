@@ -202,15 +202,16 @@ void main() {
   );
 
   /// A trajectory on [a], with one [_FakeWebDriver] sending back [onSend].
-  /// No file driver: an allowed `Reads`/`Writes` always takes the grant
-  /// path now (task 100), so `files` is never reached regardless of what
-  /// it holds.
+  /// No file driver: an allowed `Reads`/`Writes` takes the grant path
+  /// (task 100) whenever [suitIsServing] says so (every suit, by
+  /// default), so `files` is never reached regardless of what it holds.
   Trajectory<String, int> path(
     Airlock<String, int> a, {
     String rules = 'rules',
     Outcome<WebResponse> Function(GrantedRequest request)? onSend,
     WritesReplyRequests<RepliesUnderWebAddress>? webAddressReplies,
     PinnedBodyReplyWriters? pinnedBodyReplies,
+    bool Function(Suit suit)? suitIsServing,
   }) => Trajectory<String, int>(
     id: _id('conv-1'),
     drivers: (
@@ -222,6 +223,7 @@ void main() {
     airlock: a,
     makeup: rules,
     suit: Suit.parse('suit-1')!,
+    suitIsServing: suitIsServing ?? (_) => true,
     webAddressReplies: webAddressReplies,
     pinnedBodyReplies: pinnedBodyReplies,
   );
