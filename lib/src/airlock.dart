@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:async/async.dart' show StreamGroup;
+import 'package:checked_json/checked_json.dart' show JsonObject;
 import 'package:is_airlock_api/is_airlock_api.dart';
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
     show ReplyEndpoint, RepliesUnderWebAddress;
@@ -227,6 +228,34 @@ final class Airlock<R, P> implements DecidesActionsAndWritesToTheLogbook<R, P> {
   Future<void> writeLogbookEntry(String line) async {
     await _logbook.send(skippedMalformedEntryKind, utf8.encode(line));
   }
+
+  /// Writes [allowed] as its own [AirlockAllowedCallSettingsChoice.kind]
+  /// entry: a fresh chain no trajectory owns, same as every other
+  /// decision this package keeps. Returns the entry's own id, what
+  /// [CallChoiceDecision.entry] names wherever this choice governs a
+  /// later model call.
+  Future<EntryId> writeAllowedCallSettingsChoice(
+    AirlockAllowedCallSettingsChoice allowed,
+  ) async {
+    final id = await _logbook.send(
+      AirlockAllowedCallSettingsChoice.kind,
+      utf8.encode(jsonEncode(allowed.toJson())),
+    );
+    return EntryId.parse(id.hex)!;
+  }
+
+  /// Writes [refused] as its own [AirlockRefusedCallSettingsChoice.kind]
+  /// entry: a kind of its own, never a case of
+  /// [AirlockAllowedCallSettingsChoice], so reading the newest allowed
+  /// choice can never pick up a refusal.
+  Future<void> writeRefusedCallSettingsChoice(
+    AirlockRefusedCallSettingsChoice refused,
+  ) async {
+    await _logbook.send(
+      AirlockRefusedCallSettingsChoice.kind,
+      utf8.encode(jsonEncode(refused.toJson())),
+    );
+  }
 }
 
 /// A historical entry [runAirlockService] skipped instead of crashing on,
@@ -291,6 +320,13 @@ final _fileRequestTakenKind = Kind.parse('file-request-taken')!;
 final _trajectoryClosedKind = Kind.trajectoryClosed;
 final _modelRequestKind = Kind.parse(ModelRequestFromPieces.kind)!;
 final _modelRequestPieceKind = Kind.parse(ModelRequestPiece.kind)!;
+final _callSettingsChosenKind = Kind.parse('call-settings-chosen')!;
+final _allowedCallSettingsChoiceKind = Kind.parse(
+  AirlockAllowedCallSettingsChoice.kind,
+)!;
+final _refusedCallSettingsChoiceKind = Kind.parse(
+  AirlockRefusedCallSettingsChoice.kind,
+)!;
 
 /// Every kind the airlock reads from the logbook. Pass to
 /// [LogbookReader.subscribe]'s `kinds` so the airlock asks for exactly
@@ -310,6 +346,9 @@ final kindsTheAirlockReads = {
   _trajectoryClosedKind,
   _modelRequestKind,
   _modelRequestPieceKind,
+  _callSettingsChosenKind,
+  _allowedCallSettingsChoiceKind,
+  _refusedCallSettingsChoiceKind,
 };
 
 /// Merged into [runAirlockService]'s subscription to mean "stop here":
@@ -501,6 +540,34 @@ final class _PendingFileGrant {
   ObjectId? taken;
 }
 
+/// [body] read as an [AirlockAllowedCallSettingsChoice]; null when it is
+/// not valid UTF-8, not JSON, or not that shape.
+AirlockAllowedCallSettingsChoice? _decodeAllowedCallSettingsChoice(
+  Uint8List body,
+) {
+  try {
+    return AirlockAllowedCallSettingsChoice.fromJson(
+      JsonObject.decode(utf8.decode(body)),
+    );
+  } on FormatException {
+    return null;
+  }
+}
+
+/// [body] read as an [AirlockRefusedCallSettingsChoice]; null when it is
+/// not valid UTF-8, not JSON, or not that shape.
+AirlockRefusedCallSettingsChoice? _decodeRefusedCallSettingsChoice(
+  Uint8List body,
+) {
+  try {
+    return AirlockRefusedCallSettingsChoice.fromJson(
+      JsonObject.decode(utf8.decode(body)),
+    );
+  } on FormatException {
+    return null;
+  }
+}
+
 /// One `proposed` entry, held from the backlog until it is known whether
 /// [runAirlockService] already answered it in an earlier run.
 final class _Buffered {
@@ -599,6 +666,12 @@ Future<void> runAirlockService({
   )?
   onTrajectoryStarted,
   void Function(RulesVersion version)? onRulesVersion,
+  void Function(TrajectoryId trajectory, CallChoiceDecision decision)?
+  onCallSettingsChosen,
+  required Future<EntryId> Function(AirlockAllowedCallSettingsChoice allowed)
+  writeAllowedCallSettingsChoice,
+  required Future<void> Function(AirlockRefusedCallSettingsChoice refused)
+  writeRefusedCallSettingsChoice,
   WritesReplyRequests<RepliesUnderWebAddress>? webAddressReplies,
   PinnedBodyReplyWriters? pinnedBodyReplies,
   Stream<void> drainOn = const _WatchesProcessSigterm(),
@@ -671,6 +744,92 @@ Future<void> runAirlockService({
       pendingFileGrants.remove(proposed);
     }
     openRunOf.remove(suit);
+  }
+
+  // Call-settings judging (task 128): the trajectory a relayed event's
+  // own admission named it onto — the choice names only the event, never
+  // the trajectory itself (is_docking_station_api's own design) — and
+  // each trajectory's own conversation address, duplicated from what
+  // [onTrajectoryStarted] already reports, since [GrantsReaches] keeps
+  // its own copy privately and judging needs one here too.
+  final admittedEventOf = <ObjectId, TrajectoryId>{};
+  final atOf = <TrajectoryId, TrajectoryAddress?>{};
+
+  // The newest `rules-version` this service has read, the same value
+  // [onRulesVersion] hands to [GrantsReaches]: judging a choice needs it
+  // directly, not only through that callback.
+  RulesVersion? currentRulesVersion;
+
+  // A `call-settings-chosen` entry already answered, by an allowed or a
+  // refused choice already in the logbook: never judged twice. Rebuilt
+  // from the backlog the same way [answered] is.
+  final judgedChoices = <EntryId>{};
+
+  // Judges [choice] (named [entry] by its own logbook id, admitted onto
+  // [trajectoryId]) against [currentRulesVersion]: allowed under a
+  // [ChoiceAllowed] row, written as [AirlockAllowedCallSettingsChoice]
+  // and noted as the trajectory's newest allowed choice; refused
+  // otherwise, written as [AirlockRefusedCallSettingsChoice] and
+  // changing nothing else. A choice already in [judgedChoices] is the
+  // caller's to skip, never this function's.
+  Future<void> judgeCallSettingsChoice(
+    EntryId entry,
+    CallSettingsChosen choice,
+    TrajectoryId trajectoryId,
+  ) async {
+    final rulesVersion = currentRulesVersion;
+    if (rulesVersion == null) {
+      await writeRefusedCallSettingsChoice(
+        AirlockRefusedCallSettingsChoice(
+          trajectoryId: trajectoryId,
+          choice: entry,
+          chooser: choice.chooser,
+          reason: const NoRulesEntry(),
+        ),
+      );
+      return;
+    }
+    switch (rulesVersion.choiceUnderRules(
+      chooser: choice.chooser,
+      at: atOf[trajectoryId],
+      settings: choice.settings,
+      effortChosen: choice.effort,
+    )) {
+      case ChoiceAllowed(row: final row, person: final person, version: final version):
+        final allowed = AirlockAllowedCallSettingsChoice(
+          trajectoryId: trajectoryId,
+          choice: entry,
+          chooser: choice.chooser,
+          person: person,
+          row: row,
+          rules: version,
+          settings: choice.settings,
+          effortChosen: choice.effort,
+        );
+        final decisionEntry = await writeAllowedCallSettingsChoice(allowed);
+        onCallSettingsChosen?.call(trajectoryId, (
+          entry: decisionEntry,
+          allowed: allowed,
+        ));
+      case ChooserOnNoList(:final version):
+        await writeRefusedCallSettingsChoice(
+          AirlockRefusedCallSettingsChoice(
+            trajectoryId: trajectoryId,
+            choice: entry,
+            chooser: choice.chooser,
+            reason: ChooserIsOnNoList(rules: version),
+          ),
+        );
+      case NoRowCoversChoice(person: final person, version: final version):
+        await writeRefusedCallSettingsChoice(
+          AirlockRefusedCallSettingsChoice(
+            trajectoryId: trajectoryId,
+            choice: entry,
+            chooser: choice.chooser,
+            reason: NoRowLetsPersonChoose(person, rules: version),
+          ),
+        );
+    }
   }
 
   // Case A (task 55): a proposal whose trajectory has no rules or suit
