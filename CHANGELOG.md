@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.10.0
+
+Builds airlock's half of file-grants-through-the-logbook (fixes issue
+#65): on an allowed `Reads`/`Writes`, airlock writes a
+`file-request-granted` entry extending the decision's chain, rather
+than denying every file action outright. A suit's driver is tracked
+as serving under its own run (`$INVOCATION_ID`), and a new serving
+under a different run ends whatever run was open before it, even
+with no `file-driver-stopped` in between (a power loss) — keyed by
+run, not suit alone, so a stale `stopped` for a superseded run can
+never end the one open now.
+
+Moves to the `is_shapes` 0.7 / `checked_json` 0.5 line: `is_airlock_api`
+^0.29.1, `is_flight_rules` ^0.17.0, `is_docking_station_api` ^0.18.0,
+`is_teams_module` ^0.0.30, `is_web_address_vocabulary` ^0.1.4,
+`is_conversation_vocabulary` ^0.3.3, `is_model_vocabulary` ^0.5.1.
+`is_shapes` drops the raw-bytes `EntryId.of`/`TrajectoryId.of`/
+`MissionId.of` factories in favour of `.parse` on an already-hashed
+hex string, plus `TrajectoryId.startedBy`/`MissionId.startedBy` from
+an `EntryId`. `is_docking_station_api` 0.18.0 adds a
+`CallSettingsChosenRead` case to `readForTrajectoryFollowers` and a
+required `logbookId` parameter.
+
+Not a drop-in release: a prior version's logbook can't be read by
+this one and vice versa, given the wire-shape moves above — hence
+the minor bump rather than a patch.
+
 ## 0.9.1
 
 Locks `is_sign_in_vocabulary` and `is_web_address_vocabulary` to
