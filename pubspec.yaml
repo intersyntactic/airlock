@@ -3,7 +3,7 @@ description: >-
   An Airlock that decides and records runs under is_airlock_api, witnessing
   every arrival before anything reads it, by sending each to is_logbook's
   one writer service.
-version: 0.9.0
+version: 0.9.1
 repository: https://github.com/intersyntactic/airlock
 
 environment:
@@ -20,7 +20,7 @@ dependencies:
   is_model_vocabulary: ^0.5.0
   is_teams_module: ^0.0.27
   is_sign_in_vocabulary: ^0.1.2
-  is_web_address_vocabulary: ^0.1.1
+  is_web_address_vocabulary: ^0.1.3
   is_unix_socket_user_check: ^0.2.1
   is_outcome_vocabulary: ^0.1.0
   is_relative_path_vocabulary: ^0.1.0

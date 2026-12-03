@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.9.1
+
+Locks `is_sign_in_vocabulary` and `is_web_address_vocabulary` to
+0.1.3, within their existing ranges (the latter's floor moves to
+`^0.1.3`) — a lock-only re-release for the rules-table batch window,
+whose preflight refused the six tags on two patch splits. 0.1.3 of
+`is_web_address_vocabulary` stops its decoders copying a refused
+value into an error message, where a signed URL's token could reach
+a log. Nothing else changes.
+
 ## 0.9.0
 
 Migrates to live rules: `is_flight_rules` ^0.15.0 (breaking) and
