@@ -145,7 +145,8 @@ Future<(TrajectoryId, ObjectId)> _admitAndAssign(
         'by': 'rules',
         'translatedEvent': {
           'case': 'message-said',
-          'addressInExternalSystem': 'fake:address-${seed.replaceAll(' ', '-')}',
+          'addressInExternalSystem':
+              'fake:address-${seed.replaceAll(' ', '-')}',
         },
         'startsMission': true,
         'startsTrajectory': true,
@@ -209,7 +210,9 @@ Future<EntryId> _propose(
   );
   return EntryId.of(
     Uint8List.fromList([
-      ...utf8.encode('${ActionProposedByAgentLoop.kind}\n${assignedHash.hex}\n'),
+      ...utf8.encode(
+        '${ActionProposedByAgentLoop.kind}\n${assignedHash.hex}\n',
+      ),
       ...proposedBody,
     ]),
   );
@@ -241,6 +244,15 @@ Future<({EntryId proposed, Object? result})?> _awaitAnswer(
   return null;
 }
 
+/// Writes a `file-driver-serving` entry naming [suit], as the file
+/// driver would on start: without one, nothing in [runAirlockService]
+/// ever grants a file action, same as no driver running at all.
+Future<void> _serving(LogbookWriter writer, {String suit = 'suit-1'}) =>
+    writer.write(
+      Kind.parse('file-driver-serving')!,
+      Uint8List.fromList(utf8.encode(jsonEncode({'suit': suit}))),
+    );
+
 /// Like [_propose], but for program `read` at a real [PlaceInTrajectory]
 /// place (`[0, 0, n]`), so the proposal is actually decided through
 /// [Trajectory._consider] rather than rejected for an unparseable place —
@@ -251,15 +263,23 @@ Future<EntryId> _proposeReadAtRealPlace(
   Map<String, Object?>? makeup,
   Map<String, Object?>? rulesVersion,
   String suit = 'suit-1',
+  String seed = 'fake event',
 }) async {
   final (_, assignedHash) = await _admitAndAssign(
     writer,
     makeup: makeup,
     rulesVersion: rulesVersion,
     suit: suit,
+    seed: seed,
   );
   final proposedBody = Uint8List.fromList(
-    utf8.encode(jsonEncode({'program': 'read', 'place': [0, 0, n], 'input': 'a.txt'})),
+    utf8.encode(
+      jsonEncode({
+        'program': 'read',
+        'place': [0, 0, n],
+        'input': 'a.txt',
+      }),
+    ),
   );
   await writer.write(
     Kind.parse(ActionProposedByAgentLoop.kind)!,
@@ -268,7 +288,9 @@ Future<EntryId> _proposeReadAtRealPlace(
   );
   return EntryId.of(
     Uint8List.fromList([
-      ...utf8.encode('${ActionProposedByAgentLoop.kind}\n${assignedHash.hex}\n'),
+      ...utf8.encode(
+        '${ActionProposedByAgentLoop.kind}\n${assignedHash.hex}\n',
+      ),
       ...proposedBody,
     ]),
   );
@@ -276,7 +298,8 @@ Future<EntryId> _proposeReadAtRealPlace(
 
 /// Every [fileRequestGrantedKind] entry in [harness]'s logbook so far.
 List<String> _grantLines(Directory journalDir) => [
-  for (final bytes in _entries(journalDir)) utf8.decode(bytes, allowMalformed: true),
+  for (final bytes in _entries(journalDir))
+    utf8.decode(bytes, allowMalformed: true),
 ].where((text) => text.startsWith('$fileRequestGrantedKind\n')).toList();
 
 void main() {
@@ -294,6 +317,9 @@ void main() {
         'outcome-of-proposed-action',
         'skipped-malformed-entry',
         fileRequestGrantedKind,
+        'file-driver-serving',
+        'file-driver-stopped',
+        'file-request-taken',
       ],
       withReadSocket: true,
       // loop-1 must resolve to this test process's own real uid: the
@@ -331,11 +357,13 @@ void main() {
         runAirlockService(
           subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
           airlock: airlock,
-          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
+          driversFor: (_) =>
+              const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: true,
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
+          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
           say: (_) {},
         ),
       );
@@ -355,90 +383,255 @@ void main() {
     },
   );
 
+  test('an allowed read writes a file-request-granted entry, and rebuilding '
+      "answered from it stops a restart deciding the same proposal twice "
+      '(task 100)', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    await _serving(writer);
+    final proposedId = await _proposeReadAtRealPlace(writer, 0);
+    // Counts decide() calls, not journal entries: a re-decide of this
+    // exact proposal writes byte-identical decision/grant bodies, which
+    // the logbook's content-addressed store answers as AlreadyRecorded
+    // rather than a new entry — so counting entries after a restart
+    // cannot tell "answered skipped the re-decide" from "re-decided, but
+    // the write deduped" (caught in review: Noether named this exact gap
+    // after the first fix for the test's race had already landed).
+    // Whether decide() ran again is the one signal neither dedup nor
+    // retiming can mask.
+    var decided = 0;
+
+    // A true restart, not two services racing: each run is caught up on
+    // the whole backlog, given a moment past that to act on anything it
+    // decided to do, and drained to a stop before the next run starts —
+    // so the second run's count is of what THAT run did, not a poll an
+    // already-finished first run could satisfy alone.
+    Future<void> runOnce() async {
+      final entryIndex = EntryIndex();
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+        LogbookClient(harness.socketPath),
+        decide: (trajectory, reach, rules) {
+          decided++;
+          return const Allow.withNoPaths(by: null);
+        },
+        entryOn: entryIndex.entryOn,
+      );
+      final caughtUp = Completer<void>();
+      final drain = StreamController<void>();
+      final serviceDone = runAirlockService(
+        subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
+        airlock: airlock,
+        driversFor: (_) =>
+            const (files: null, programs: null, web: null, model: null),
+        proposalsEnabled: true,
+        entryIndex: entryIndex,
+        writeRejection: airlock.writeRejection,
+        writeLogbookEntry: airlock.writeLogbookEntry,
+        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+        say: (line) {
+          if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
+            caughtUp.complete();
+          }
+        },
+        drainOn: drain.stream,
+      );
+      await caughtUp.future.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () => fail('service never reported caught up'),
+      );
+      // No result ever follows a grant, so there is nothing to await but
+      // a moment for a (buggy) re-decide to land before draining.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      drain.add(null);
+      await drain.close();
+      await serviceDone.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () => fail('service did not drain to a stop'),
+      );
+    }
+
+    await runOnce();
+    expect(decided, 1);
+    final grants = _grantLines(harness.journalDir);
+    expect(grants, hasLength(1));
+    final body = JsonObject.decode(
+      grants.single.substring(grants.single.indexOf('{')),
+    );
+    expect(body.string('proposed'), proposedId.hex);
+
+    // A second run over the same backlog is a restart: answered must
+    // already count this proposal's grant, or decide() runs again. The
+    // first run has fully drained before this one starts.
+    await runOnce();
+    expect(
+      decided,
+      1,
+      reason:
+          'answered must stop a restart from deciding the same '
+          'proposal again',
+    );
+  });
+
   test(
-    'an allowed read writes a file-request-granted entry, and rebuilding '
-    "answered from it stops a restart deciding the same proposal twice "
-    '(task 100)',
+    'no driver serving when a file action is decided answers NothingRan, '
+    'never a grant (file-grants-through-the-logbook, fixes issue #65)',
     () async {
       final writer = LogbookWriter(harness.socketPath);
       final proposedId = await _proposeReadAtRealPlace(writer, 0);
-      // Counts decide() calls, not journal entries: a re-decide of this
-      // exact proposal writes byte-identical decision/grant bodies, which
-      // the logbook's content-addressed store answers as AlreadyRecorded
-      // rather than a new entry — so counting entries after a restart
-      // cannot tell "answered skipped the re-decide" from "re-decided, but
-      // the write deduped" (caught in review: Noether named this exact gap
-      // after the first fix for the test's race had already landed).
-      // Whether decide() ran again is the one signal neither dedup nor
-      // retiming can mask.
-      var decided = 0;
 
-      // A true restart, not two services racing: each run is caught up on
-      // the whole backlog, given a moment past that to act on anything it
-      // decided to do, and drained to a stop before the next run starts —
-      // so the second run's count is of what THAT run did, not a poll an
-      // already-finished first run could satisfy alone.
-      Future<void> runOnce() async {
-        final entryIndex = EntryIndex();
-        final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-          LogbookClient(harness.socketPath),
-          decide: (trajectory, reach, rules) {
-            decided++;
-            return const Allow.withNoPaths(by: null);
-          },
-          entryOn: entryIndex.entryOn,
-        );
-        final caughtUp = Completer<void>();
-        final drain = StreamController<void>();
-        final serviceDone = runAirlockService(
+      final entryIndex = EntryIndex();
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+        LogbookClient(harness.socketPath),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
+        entryOn: entryIndex.entryOn,
+      );
+      unawaited(
+        runAirlockService(
           subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
           airlock: airlock,
-          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
+          driversFor: (_) =>
+              const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: true,
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
-          say: (line) {
-            if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
-              caughtUp.complete();
-            }
-          },
-          drainOn: drain.stream,
-        );
-        await caughtUp.future.timeout(
-          const Duration(seconds: 2),
-          onTimeout: () => fail('service never reported caught up'),
-        );
-        // No result ever follows a grant, so there is nothing to await but
-        // a moment for a (buggy) re-decide to land before draining.
-        await Future<void>.delayed(const Duration(milliseconds: 200));
-        drain.add(null);
-        await drain.close();
-        await serviceDone.timeout(
-          const Duration(seconds: 2),
-          onTimeout: () => fail('service did not drain to a stop'),
-        );
-      }
-
-      await runOnce();
-      expect(decided, 1);
-      final grants = _grantLines(harness.journalDir);
-      expect(grants, hasLength(1));
-      final body = JsonObject.decode(grants.single.substring(grants.single.indexOf('{')));
-      expect(body.string('proposed'), proposedId.hex);
-
-      // A second run over the same backlog is a restart: answered must
-      // already count this proposal's grant, or decide() runs again. The
-      // first run has fully drained before this one starts.
-      await runOnce();
-      expect(
-        decided,
-        1,
-        reason: 'answered must stop a restart from deciding the same '
-            'proposal again',
+          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+          say: (_) {},
+        ),
       );
+
+      final answer = await _awaitAnswer(harness, proposedId);
+      expect(answer, isNotNull, reason: 'no answer within 2s');
+      final outcome = decodeOutcome(
+        answer!.result,
+        (json, field) => decodeReadResult(json, field),
+      );
+      expect(outcome, isA<NothingRan>());
+      expect(
+        (outcome as NothingRan).why,
+        contains('no file driver is serving'),
+      );
+      expect(_grantLines(harness.journalDir), isEmpty);
     },
   );
+
+  test('a suit\'s driver stopping answers each of its pending grants: '
+      'NothingRan extending one never taken, StoppedPartway extending one '
+      'that was', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    await _serving(writer);
+    final (_, assignedHash) = await _admitAndAssign(writer);
+
+    // Two proposals on the one trajectory, chained in sequence — a
+    // second `_admitAndAssign` would refuse as "in-use loop-1": a loop
+    // user has one open trajectory, not two, so both grants here have
+    // to come from the same one.
+    Future<ObjectId> proposeReadAt(int n, {required ObjectId previous}) async {
+      final body = Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({
+            'program': 'read',
+            'place': [0, 0, n],
+            'input': 'a.txt',
+          }),
+        ),
+      );
+      return _written(
+        await writer.write(
+          Kind.parse(ActionProposedByAgentLoop.kind)!,
+          body,
+          previous: previous,
+        ),
+      );
+    }
+
+    final neverTakenTip = await proposeReadAt(0, previous: assignedHash);
+    final takenTip = await proposeReadAt(1, previous: neverTakenTip);
+    final neverTaken = EntryId.parse(neverTakenTip.hex)!;
+    final taken = EntryId.parse(takenTip.hex)!;
+
+    final entryIndex = EntryIndex();
+    final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+      LogbookClient(harness.socketPath),
+      decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
+      entryOn: entryIndex.entryOn,
+    );
+    final caughtUp = Completer<void>();
+    unawaited(
+      runAirlockService(
+        subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
+        airlock: airlock,
+        driversFor: (_) =>
+            const (files: null, programs: null, web: null, model: null),
+        proposalsEnabled: true,
+        entryIndex: entryIndex,
+        writeRejection: airlock.writeRejection,
+        writeLogbookEntry: airlock.writeLogbookEntry,
+        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+        say: (line) {
+          if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
+            caughtUp.complete();
+          }
+        },
+      ),
+    );
+    await caughtUp.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => fail('service never reported caught up'),
+    );
+    // "airlock service: live" is said before the backlog's own buffered
+    // proposals are considered (same race the task 100 test above works
+    // around): a moment for both grants to actually land.
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    final grants = _grantLines(harness.journalDir);
+    expect(grants, hasLength(2));
+
+    // The driver takes `taken`'s grant, but never `neverTaken`'s, then
+    // stops — a crash mid-work, or a suit handoff, same either way.
+    await writer.write(
+      Kind.parse('file-request-taken')!,
+      Uint8List.fromList(utf8.encode(jsonEncode({'proposed': taken.hex}))),
+    );
+    await writer.write(
+      Kind.parse('file-driver-stopped')!,
+      Uint8List.fromList(
+        utf8.encode(jsonEncode({'suit': 'suit-1', 'result': 'exit-code'})),
+      ),
+    );
+
+    final neverTakenAnswer = await _awaitAnswer(harness, neverTaken);
+    expect(neverTakenAnswer, isNotNull, reason: 'no answer within 2s');
+    expect(
+      decodeOutcome(
+        neverTakenAnswer!.result,
+        (json, field) => decodeReadResult(json, field),
+      ),
+      isA<NothingRan>(),
+    );
+
+    final takenAnswer = await _awaitAnswer(harness, taken);
+    expect(takenAnswer, isNotNull, reason: 'no answer within 2s');
+    final takenOutcome = decodeOutcome(
+      takenAnswer!.result,
+      (json, field) => decodeReadResult(json, field),
+    );
+    expect(takenOutcome, isA<StoppedPartway<ReadResult>>());
+    expect(
+      (takenOutcome as StoppedPartway<ReadResult>).why,
+      contains('stopped before answering'),
+    );
+  });
+
+  // No test here for "a new serving with no stopped before it still
+  // answers the previous session's pending grant": is_logbook_client's
+  // own write() doc says "two chain starts of one kind with one body
+  // are one entry" — and `file-driver-serving`'s body is exactly
+  // `{"suit"}`, nothing else, so two same-suit servings with no
+  // `stopped` between them are byte-identical and dedupe to the one
+  // entry already in the log. The subscription this service reads
+  // never sees a second arrival to react to, so the implicit-stop
+  // branch below can't be driven through the real wire format as the
+  // design is written today — flagged upstream, not a gap in this
+  // package's own handling of whatever the logbook does deliver.
 
   test(
     'builds each trajectory\'s drivers from its own suit, not one fixed set',
@@ -468,6 +661,7 @@ void main() {
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
+          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
           say: (_) {},
         ),
       );
@@ -524,11 +718,13 @@ void main() {
         runAirlockService(
           subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
           airlock: airlock,
-          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
+          driversFor: (_) =>
+              const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: true,
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
+          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
           say: (_) {},
         ),
       );
@@ -547,7 +743,8 @@ void main() {
       expect(
         _skippedEntryLines(harness.journalDir),
         isEmpty,
-        reason: 'the rules-version entry should have read as rules, not skipped',
+        reason:
+            'the rules-version entry should have read as rules, not skipped',
       );
     },
   );
@@ -568,11 +765,13 @@ void main() {
         runAirlockService(
           subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
           airlock: airlock,
-          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
+          driversFor: (_) =>
+              const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: false,
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
+          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
           say: (_) {},
         ),
       );
@@ -663,11 +862,13 @@ void main() {
             const CaughtUp(null),
           ]),
           airlock: airlock,
-          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
+          driversFor: (_) =>
+              const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: true,
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
+          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
           say: (_) {},
         ),
       );
@@ -683,142 +884,146 @@ void main() {
     },
   );
 
-  test(
-    'a proposed entry with invalid UTF-8 bytes is fail-closed-rejected, '
-    'not crashed: a loop user may write any bytes under its own kind, and '
-    'consider() decoded them before ActionProposedByAgentLoop.read ever '
-    'got a chance to refuse them cleanly',
-    () async {
-      final rulesVersion = _fakeRulesVersionEntry();
-      final admittedBody = Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({
-            'decisionFormat': 2,
-            'event': ObjectId.of(utf8.encode('fake event')).hex,
-            'by': 'rules',
-            'translatedEvent': {
-              'case': 'message-said',
-              'addressInExternalSystem': 'fake:address-utf8',
-            },
-            'startsMission': true,
-            'startsTrajectory': true,
-            'trajectoryMakeup': _makeupJson,
-            'startsTurn': true,
-          }),
-        ),
-      );
-      final admitted = _fakeEntry('event-admitted-to-mission', null, admittedBody);
-      final trajectoryId = TrajectoryId.of(admitted.recorded);
-
-      final assignedBody = Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({
-            'trajectory': trajectoryId.hex,
-            'mission': MissionId.of(admitted.recorded).hex,
-            'loopUser': 'loop-1',
-            'suit': 'suit-1',
-          }),
-        ),
-      );
-      final assigned = _fakeEntry(
-        'users-assigned-to-trajectory',
-        null,
-        assignedBody,
-        trajectory: trajectoryId,
-      );
-
-      final malformedProposed = _fakeEntry(
-        ActionProposedByAgentLoop.kind,
-        assigned.id,
-        Uint8List.fromList([0xFF, 0xFE, 0x00]),
-        trajectory: trajectoryId,
-      );
-      final proposedId = EntryId.of(malformedProposed.recorded);
-
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-
-      unawaited(
-        runAirlockService(
-          subscribe: () => Stream.fromIterable([
-            rulesVersion,
-            admitted,
-            assigned,
-            malformedProposed,
-            const CaughtUp(null),
-          ]),
-          airlock: airlock,
-          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          say: (_) {},
-        ),
-      );
-
-      // Fail-closed-rejected, not crash-looped: the proposal still gets an
-      // answer, proving the service survived decoding it.
-      final answer = await _awaitAnswer(harness, proposedId);
-      expect(answer, isNotNull, reason: 'service died on the malformed proposal');
-    },
-  );
-
-  test(
-    'an outcome-of-proposed-action entry with invalid UTF-8 bytes is '
-    'skipped, not crashed: a loop user may write any bytes under its own '
-    'kind, and utf8.decode throws on them before '
-    'readOutcomeOfProposedAction ever sees the JSON',
-    () async {
-      final malformedResult = _fakeEntry(
-        outcomeOfProposedActionKind,
-        null,
-        Uint8List.fromList([0xFF, 0xFE, 0x00]),
-        trajectory: TrajectoryId.of(utf8.encode('fake trajectory for malformed result')),
-      );
-
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-
-      unawaited(
-        runAirlockService(
-          subscribe: () async* {
-            yield malformedResult;
-            yield* LogbookReader(harness.readSocketPath!).subscribe();
+  test('a proposed entry with invalid UTF-8 bytes is fail-closed-rejected, '
+      'not crashed: a loop user may write any bytes under its own kind, and '
+      'consider() decoded them before ActionProposedByAgentLoop.read ever '
+      'got a chance to refuse them cleanly', () async {
+    final rulesVersion = _fakeRulesVersionEntry();
+    final admittedBody = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'decisionFormat': 2,
+          'event': ObjectId.of(utf8.encode('fake event')).hex,
+          'by': 'rules',
+          'translatedEvent': {
+            'case': 'message-said',
+            'addressInExternalSystem': 'fake:address-utf8',
           },
-          airlock: airlock,
-          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          say: (_) {},
-        ),
-      );
+          'startsMission': true,
+          'startsTrajectory': true,
+          'trajectoryMakeup': _makeupJson,
+          'startsTurn': true,
+        }),
+      ),
+    );
+    final admitted = _fakeEntry(
+      'event-admitted-to-mission',
+      null,
+      admittedBody,
+    );
+    final trajectoryId = TrajectoryId.of(admitted.recorded);
 
-      // A well-formed trajectory proposed afterward still gets answered —
-      // proof the invalid-UTF-8 result entry didn't crash the run loop.
-      final proposedId = await _propose(LogbookWriter(harness.socketPath));
-      final answer = await _awaitAnswer(harness, proposedId);
-      expect(answer, isNotNull, reason: 'service died on the malformed result');
+    final assignedBody = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'trajectory': trajectoryId.hex,
+          'mission': MissionId.of(admitted.recorded).hex,
+          'loopUser': 'loop-1',
+          'suit': 'suit-1',
+        }),
+      ),
+    );
+    final assigned = _fakeEntry(
+      'users-assigned-to-trajectory',
+      null,
+      assignedBody,
+      trajectory: trajectoryId,
+    );
 
-      // Not indexed with silently-corrupted content: entryIndex still
-      // knows this entry's trajectory (so ownership/liveness lookups still
-      // work), even though its body couldn't be decoded.
-      expect(
-        entryIndex.trajectoryOf(malformedResult.id),
-        malformedResult.trajectory,
-      );
-    },
-  );
+    final malformedProposed = _fakeEntry(
+      ActionProposedByAgentLoop.kind,
+      assigned.id,
+      Uint8List.fromList([0xFF, 0xFE, 0x00]),
+      trajectory: trajectoryId,
+    );
+    final proposedId = EntryId.of(malformedProposed.recorded);
+
+    final entryIndex = EntryIndex();
+    final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+      LogbookClient(harness.socketPath),
+      decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
+      entryOn: entryIndex.entryOn,
+    );
+
+    unawaited(
+      runAirlockService(
+        subscribe: () => Stream.fromIterable([
+          rulesVersion,
+          admitted,
+          assigned,
+          malformedProposed,
+          const CaughtUp(null),
+        ]),
+        airlock: airlock,
+        driversFor: (_) =>
+            const (files: null, programs: null, web: null, model: null),
+        proposalsEnabled: true,
+        entryIndex: entryIndex,
+        writeRejection: airlock.writeRejection,
+        writeLogbookEntry: airlock.writeLogbookEntry,
+        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+        say: (_) {},
+      ),
+    );
+
+    // Fail-closed-rejected, not crash-looped: the proposal still gets an
+    // answer, proving the service survived decoding it.
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(answer, isNotNull, reason: 'service died on the malformed proposal');
+  });
+
+  test('an outcome-of-proposed-action entry with invalid UTF-8 bytes is '
+      'skipped, not crashed: a loop user may write any bytes under its own '
+      'kind, and utf8.decode throws on them before '
+      'readOutcomeOfProposedAction ever sees the JSON', () async {
+    final malformedResult = _fakeEntry(
+      outcomeOfProposedActionKind,
+      null,
+      Uint8List.fromList([0xFF, 0xFE, 0x00]),
+      trajectory: TrajectoryId.of(
+        utf8.encode('fake trajectory for malformed result'),
+      ),
+    );
+
+    final entryIndex = EntryIndex();
+    final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+      LogbookClient(harness.socketPath),
+      decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
+      entryOn: entryIndex.entryOn,
+    );
+
+    unawaited(
+      runAirlockService(
+        subscribe: () async* {
+          yield malformedResult;
+          yield* LogbookReader(harness.readSocketPath!).subscribe();
+        },
+        airlock: airlock,
+        driversFor: (_) =>
+            const (files: null, programs: null, web: null, model: null),
+        proposalsEnabled: true,
+        entryIndex: entryIndex,
+        writeRejection: airlock.writeRejection,
+        writeLogbookEntry: airlock.writeLogbookEntry,
+        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+        say: (_) {},
+      ),
+    );
+
+    // A well-formed trajectory proposed afterward still gets answered —
+    // proof the invalid-UTF-8 result entry didn't crash the run loop.
+    final proposedId = await _propose(LogbookWriter(harness.socketPath));
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(answer, isNotNull, reason: 'service died on the malformed result');
+
+    // Not indexed with silently-corrupted content: entryIndex still
+    // knows this entry's trajectory (so ownership/liveness lookups still
+    // work), even though its body couldn't be decoded.
+    expect(
+      entryIndex.trajectoryOf(malformedResult.id),
+      malformedResult.trajectory,
+    );
+  });
 
   test(
     'a malformed users-assigned-to-trajectory entry is skipped, not '
@@ -831,9 +1036,7 @@ void main() {
         Uint8List.fromList(
           utf8.encode(
             jsonEncode({
-              'trajectory': TrajectoryId.of(
-                utf8.encode('fake trajectory'),
-              ).hex,
+              'trajectory': TrajectoryId.of(utf8.encode('fake trajectory')).hex,
               'mission': MissionId.of(utf8.encode('fake mission')).hex,
               'loopUser': 'loop-1',
             }),
@@ -859,11 +1062,13 @@ void main() {
             yield* LogbookReader(harness.readSocketPath!).subscribe();
           },
           airlock: airlock,
-          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
+          driversFor: (_) =>
+              const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: true,
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
+          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
           say: (_) {},
         ),
       );
@@ -932,11 +1137,13 @@ void main() {
             const CaughtUp(null),
           ]),
           airlock: airlock,
-          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
+          driversFor: (_) =>
+              const (files: null, programs: null, web: null, model: null),
           proposalsEnabled: true,
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
+          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
           say: (_) {},
           onTrajectoryStarted: (trajectory, at, replyEndpoint) {
             if (!started.isCompleted) {
@@ -962,295 +1169,289 @@ void main() {
     },
   );
 
-  test(
-    'passes a Slack replyEndpoint through too, for its own grant to read '
-    '(task 90: no longer narrowed to a web address here)',
-    () async {
-      final rulesVersion = _fakeRulesVersionEntry();
-      final admittedBody = Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({
-            'decisionFormat': 2,
-            'event': ObjectId.of(utf8.encode('fake slack event')).hex,
-            'by': 'rules',
-            'translatedEvent': {
-              'case': 'message-said',
-              'addressInExternalSystem': 'fake:address-slack',
-              'replyEndpoint': {
-                'case': 'in-slack-conversation',
-                'origin': 'https://slack.com',
-                'channel': 'C1234567',
-              },
+  test('passes a Slack replyEndpoint through too, for its own grant to read '
+      '(task 90: no longer narrowed to a web address here)', () async {
+    final rulesVersion = _fakeRulesVersionEntry();
+    final admittedBody = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'decisionFormat': 2,
+          'event': ObjectId.of(utf8.encode('fake slack event')).hex,
+          'by': 'rules',
+          'translatedEvent': {
+            'case': 'message-said',
+            'addressInExternalSystem': 'fake:address-slack',
+            'replyEndpoint': {
+              'case': 'in-slack-conversation',
+              'origin': 'https://slack.com',
+              'channel': 'C1234567',
             },
-            'startsMission': true,
-            'startsTrajectory': true,
-            'trajectoryMakeup': _makeupJson,
-            'startsTurn': true,
-          }),
-        ),
-      );
-      final admitted = _fakeEntry(
-        'event-admitted-to-mission',
-        null,
-        admittedBody,
-      );
-      final trajectoryId = TrajectoryId.of(admitted.recorded);
-
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-
-      final started = Completer<(TrajectoryId, ReplyEndpoint?)>();
-      unawaited(
-        runAirlockService(
-          subscribe: () => Stream.fromIterable([
-            rulesVersion,
-            admitted,
-            const CaughtUp(null),
-          ]),
-          airlock: airlock,
-          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          say: (_) {},
-          onTrajectoryStarted: (trajectory, at, replyEndpoint) {
-            if (!started.isCompleted) {
-              started.complete((trajectory, replyEndpoint));
-            }
           },
-        ),
-      );
+          'startsMission': true,
+          'startsTrajectory': true,
+          'trajectoryMakeup': _makeupJson,
+          'startsTurn': true,
+        }),
+      ),
+    );
+    final admitted = _fakeEntry(
+      'event-admitted-to-mission',
+      null,
+      admittedBody,
+    );
+    final trajectoryId = TrajectoryId.of(admitted.recorded);
 
-      final (gotTrajectory, gotReplyEndpoint) = await started.future.timeout(
-        const Duration(seconds: 2),
-      );
-      expect(gotTrajectory, trajectoryId);
-      expect(
-        gotReplyEndpoint,
-        RepliesWithPinnedBodyFields.at(
-          origin: Origin.parse('https://slack.com')!,
-          path: WebPath.parse('/api/chat.postMessage')!,
-          pinned: PinnedBodyFields.of(
-            {'channel': 'C1234567'},
-            mustBeAbsent: const {'thread_ts'},
-          )!,
-        ),
-      );
-    },
-  );
+    final entryIndex = EntryIndex();
+    final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+      LogbookClient(harness.socketPath),
+      decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
+      entryOn: entryIndex.entryOn,
+    );
 
-  test(
-    'a proposal arriving before its trajectory has rules or suit is held, '
-    'not refused, and decided for real once they arrive late (task 55, '
-    'Case A)',
-    () async {
-      final rulesVersion = _fakeRulesVersionEntry();
-      final admittedBody = Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({
-            'decisionFormat': 2,
-            'event': ObjectId.of(utf8.encode('fake event')).hex,
-            'by': 'rules',
-            'translatedEvent': {
-              'case': 'message-said',
-              'addressInExternalSystem': 'fake:address-casea',
-            },
-            'startsMission': true,
-            'startsTrajectory': true,
-            'trajectoryMakeup': _makeupJson,
-            'startsTurn': true,
-          }),
-        ),
-      );
-      final admitted = _fakeEntry(
-        'event-admitted-to-mission',
-        null,
-        admittedBody,
-      );
-      final trajectoryId = TrajectoryId.of(admitted.recorded);
+    final started = Completer<(TrajectoryId, ReplyEndpoint?)>();
+    unawaited(
+      runAirlockService(
+        subscribe: () =>
+            Stream.fromIterable([rulesVersion, admitted, const CaughtUp(null)]),
+        airlock: airlock,
+        driversFor: (_) =>
+            const (files: null, programs: null, web: null, model: null),
+        proposalsEnabled: true,
+        entryIndex: entryIndex,
+        writeRejection: airlock.writeRejection,
+        writeLogbookEntry: airlock.writeLogbookEntry,
+        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+        say: (_) {},
+        onTrajectoryStarted: (trajectory, at, replyEndpoint) {
+          if (!started.isCompleted) {
+            started.complete((trajectory, replyEndpoint));
+          }
+        },
+      ),
+    );
 
-      final assignedBody = Uint8List.fromList(
+    final (gotTrajectory, gotReplyEndpoint) = await started.future.timeout(
+      const Duration(seconds: 2),
+    );
+    expect(gotTrajectory, trajectoryId);
+    expect(
+      gotReplyEndpoint,
+      RepliesWithPinnedBodyFields.at(
+        origin: Origin.parse('https://slack.com')!,
+        path: WebPath.parse('/api/chat.postMessage')!,
+        pinned: PinnedBodyFields.of(
+          {'channel': 'C1234567'},
+          mustBeAbsent: const {'thread_ts'},
+        )!,
+      ),
+    );
+  });
+
+  test('a proposal arriving before its trajectory has rules or suit is held, '
+      'not refused, and decided for real once they arrive late (task 55, '
+      'Case A)', () async {
+    final rulesVersion = _fakeRulesVersionEntry();
+    final admittedBody = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'decisionFormat': 2,
+          'event': ObjectId.of(utf8.encode('fake event')).hex,
+          'by': 'rules',
+          'translatedEvent': {
+            'case': 'message-said',
+            'addressInExternalSystem': 'fake:address-casea',
+          },
+          'startsMission': true,
+          'startsTrajectory': true,
+          'trajectoryMakeup': _makeupJson,
+          'startsTurn': true,
+        }),
+      ),
+    );
+    final admitted = _fakeEntry(
+      'event-admitted-to-mission',
+      null,
+      admittedBody,
+    );
+    final trajectoryId = TrajectoryId.of(admitted.recorded);
+
+    final assignedBody = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'trajectory': trajectoryId.hex,
+          'mission': MissionId.of(admitted.recorded).hex,
+          'loopUser': 'loop-1',
+          'suit': 'suit-1',
+        }),
+      ),
+    );
+    final assigned = _fakeEntry(
+      'users-assigned-to-trajectory',
+      null,
+      assignedBody,
+      trajectory: trajectoryId,
+    );
+
+    final proposedBody = Uint8List.fromList(
+      utf8.encode(jsonEncode({'program': 'read', 'place': 1, 'input': ''})),
+    );
+    final proposed = _fakeEntry(
+      ActionProposedByAgentLoop.kind,
+      assigned.id,
+      proposedBody,
+      trajectory: trajectoryId,
+    );
+    final proposedId = EntryId.of(proposed.recorded);
+
+    final entryIndex = EntryIndex();
+    final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+      LogbookClient(harness.socketPath),
+      decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
+      entryOn: entryIndex.entryOn,
+    );
+
+    unawaited(
+      runAirlockService(
+        // The suit arrives, then the proposal — with no rules at all yet.
+        // The pre-task-55 behaviour (consider()'s no-rules branch
+        // refusing immediately) would answer this Refused right here,
+        // before the admitted entry carrying its makeup ever got a chance
+        // to arrive.
+        subscribe: () async* {
+          yield rulesVersion;
+          yield assigned;
+          yield proposed;
+          yield const CaughtUp(null);
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+          yield admitted;
+        },
+        airlock: airlock,
+        driversFor: (_) =>
+            const (files: null, programs: null, web: null, model: null),
+        proposalsEnabled: true,
+        entryIndex: entryIndex,
+        writeRejection: airlock.writeRejection,
+        writeLogbookEntry: airlock.writeLogbookEntry,
+        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+        say: (_) {},
+      ),
+    );
+
+    final early = await _awaitAnswer(
+      harness,
+      proposedId,
+      timeout: const Duration(milliseconds: 150),
+    );
+    expect(early, isNull, reason: 'held, not yet answered while no rules');
+
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(answer, isNotNull, reason: 'no answer after rules arrived late');
+    final outcome = decodeOutcome(
+      answer!.result,
+      (json, field) => decodeReadResult(json, field),
+    );
+    // Decided for real (refused only for lack of a driver), not the
+    // fail-closed "no rules or suit" rejection the old behaviour would
+    // have already sent before the admitted entry arrived.
+    expect(outcome, isA<NothingRan>());
+    expect((outcome as NothingRan).why, isNot(contains('no rules or suit')));
+  });
+
+  test('a trajectory that closes before it ever got rules or suit refuses '
+      'what it was holding, rather than leaving it waiting forever (task 55, '
+      'Case A)', () async {
+    final trajectoryId = TrajectoryId.of(
+      utf8.encode('fake trajectory that never gets rules'),
+    );
+    final mission = MissionId.of(utf8.encode('fake mission'));
+
+    final assigned = _fakeEntry(
+      'users-assigned-to-trajectory',
+      null,
+      Uint8List.fromList(
         utf8.encode(
           jsonEncode({
             'trajectory': trajectoryId.hex,
-            'mission': MissionId.of(admitted.recorded).hex,
+            'mission': mission.hex,
             'loopUser': 'loop-1',
             'suit': 'suit-1',
           }),
         ),
-      );
-      final assigned = _fakeEntry(
-        'users-assigned-to-trajectory',
-        null,
-        assignedBody,
-        trajectory: trajectoryId,
-      );
+      ),
+      trajectory: trajectoryId,
+    );
 
-      final proposedBody = Uint8List.fromList(
+    final proposed = _fakeEntry(
+      ActionProposedByAgentLoop.kind,
+      assigned.id,
+      Uint8List.fromList(
         utf8.encode(jsonEncode({'program': 'read', 'place': 1, 'input': ''})),
-      );
-      final proposed = _fakeEntry(
-        ActionProposedByAgentLoop.kind,
-        assigned.id,
-        proposedBody,
-        trajectory: trajectoryId,
-      );
-      final proposedId = EntryId.of(proposed.recorded);
+      ),
+      trajectory: trajectoryId,
+    );
+    final proposedId = EntryId.of(proposed.recorded);
 
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-
-      unawaited(
-        runAirlockService(
-          // The suit arrives, then the proposal — with no rules at all yet.
-          // The pre-task-55 behaviour (consider()'s no-rules branch
-          // refusing immediately) would answer this Refused right here,
-          // before the admitted entry carrying its makeup ever got a chance
-          // to arrive.
-          subscribe: () async* {
-            yield rulesVersion;
-            yield assigned;
-            yield proposed;
-            yield const CaughtUp(null);
-            await Future<void>.delayed(const Duration(milliseconds: 300));
-            yield admitted;
-          },
-          airlock: airlock,
-          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          say: (_) {},
+    final closed = _fakeEntry(
+      'trajectory-closed',
+      null,
+      Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({
+            'decisionFormat': 2,
+            'by': 'person',
+            'trajectory': trajectoryId.hex,
+            'mission': mission.hex,
+            'operator': 'nick',
+            'reason': 'test',
+          }),
         ),
-      );
+      ),
+    );
 
-      final early = await _awaitAnswer(
-        harness,
-        proposedId,
-        timeout: const Duration(milliseconds: 150),
-      );
-      expect(early, isNull, reason: 'held, not yet answered while no rules');
+    final entryIndex = EntryIndex();
+    final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+      LogbookClient(harness.socketPath),
+      decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
+      entryOn: entryIndex.entryOn,
+    );
 
-      final answer = await _awaitAnswer(harness, proposedId);
-      expect(answer, isNotNull, reason: 'no answer after rules arrived late');
-      final outcome = decodeOutcome(
-        answer!.result,
-        (json, field) => decodeReadResult(json, field),
-      );
-      // Decided for real (refused only for lack of a driver), not the
-      // fail-closed "no rules or suit" rejection the old behaviour would
-      // have already sent before the admitted entry arrived.
-      expect(outcome, isA<NothingRan>());
-      expect((outcome as NothingRan).why, isNot(contains('no rules or suit')));
-    },
-  );
+    unawaited(
+      runAirlockService(
+        // No admitted entry ever arrives for this trajectory: its suit
+        // is known, its rules never are, and then it closes.
+        subscribe: () async* {
+          yield assigned;
+          yield proposed;
+          yield const CaughtUp(null);
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+          yield closed;
+        },
+        airlock: airlock,
+        driversFor: (_) =>
+            const (files: null, programs: null, web: null, model: null),
+        proposalsEnabled: true,
+        entryIndex: entryIndex,
+        writeRejection: airlock.writeRejection,
+        writeLogbookEntry: airlock.writeLogbookEntry,
+        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+        say: (_) {},
+      ),
+    );
 
-  test(
-    'a trajectory that closes before it ever got rules or suit refuses '
-    'what it was holding, rather than leaving it waiting forever (task 55, '
-    'Case A)',
-    () async {
-      final trajectoryId = TrajectoryId.of(
-        utf8.encode('fake trajectory that never gets rules'),
-      );
-      final mission = MissionId.of(utf8.encode('fake mission'));
+    final early = await _awaitAnswer(
+      harness,
+      proposedId,
+      timeout: const Duration(milliseconds: 80),
+    );
+    expect(early, isNull, reason: 'held, not yet answered before closure');
 
-      final assigned = _fakeEntry(
-        'users-assigned-to-trajectory',
-        null,
-        Uint8List.fromList(
-          utf8.encode(
-            jsonEncode({
-              'trajectory': trajectoryId.hex,
-              'mission': mission.hex,
-              'loopUser': 'loop-1',
-              'suit': 'suit-1',
-            }),
-          ),
-        ),
-        trajectory: trajectoryId,
-      );
-
-      final proposed = _fakeEntry(
-        ActionProposedByAgentLoop.kind,
-        assigned.id,
-        Uint8List.fromList(
-          utf8.encode(jsonEncode({'program': 'read', 'place': 1, 'input': ''})),
-        ),
-        trajectory: trajectoryId,
-      );
-      final proposedId = EntryId.of(proposed.recorded);
-
-      final closed = _fakeEntry(
-        'trajectory-closed',
-        null,
-        Uint8List.fromList(
-          utf8.encode(
-            jsonEncode({
-              'decisionFormat': 2,
-              'by': 'person',
-              'trajectory': trajectoryId.hex,
-              'mission': mission.hex,
-              'operator': 'nick',
-              'reason': 'test',
-            }),
-          ),
-        ),
-      );
-
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-
-      unawaited(
-        runAirlockService(
-          // No admitted entry ever arrives for this trajectory: its suit
-          // is known, its rules never are, and then it closes.
-          subscribe: () async* {
-            yield assigned;
-            yield proposed;
-            yield const CaughtUp(null);
-            await Future<void>.delayed(const Duration(milliseconds: 150));
-            yield closed;
-          },
-          airlock: airlock,
-          driversFor: (_) => const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          say: (_) {},
-        ),
-      );
-
-      final early = await _awaitAnswer(
-        harness,
-        proposedId,
-        timeout: const Duration(milliseconds: 80),
-      );
-      expect(early, isNull, reason: 'held, not yet answered before closure');
-
-      final answer = await _awaitAnswer(harness, proposedId);
-      expect(answer, isNotNull, reason: 'no answer after the trajectory closed');
-      final outcome = decodeOutcome(
-        answer!.result,
-        (json, field) => decodeReadResult(json, field),
-      );
-      expect(outcome, isA<NothingRan>());
-      expect((outcome as NothingRan).why, contains('closed'));
-    },
-  );
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(answer, isNotNull, reason: 'no answer after the trajectory closed');
+    final outcome = decodeOutcome(
+      answer!.result,
+      (json, field) => decodeReadResult(json, field),
+    );
+    expect(outcome, isA<NothingRan>());
+    expect((outcome as NothingRan).why, contains('closed'));
+  });
 }

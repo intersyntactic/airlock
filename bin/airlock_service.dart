@@ -113,7 +113,9 @@ Future<void> main() async {
     exitCode = 64;
     return;
   }
-  final programDriverRelease = _expectedRelease('AIRLOCK_PROGRAM_DRIVER_RELEASE');
+  final programDriverRelease = _expectedRelease(
+    'AIRLOCK_PROGRAM_DRIVER_RELEASE',
+  );
   if (!programDriverRelease.ok) {
     stderr.writeln(
       'airlock service: AIRLOCK_PROGRAM_DRIVER_RELEASE, when set, must be '
@@ -128,7 +130,9 @@ Future<void> main() async {
       File(modelDriverSockets).readAsStringSync(),
     );
   } on FormatException catch (e) {
-    stderr.writeln('airlock service: AIRLOCK_MODEL_DRIVER_SOCKETS: ${e.message}');
+    stderr.writeln(
+      'airlock service: AIRLOCK_MODEL_DRIVER_SOCKETS: ${e.message}',
+    );
     exitCode = 64;
     return;
   }
@@ -147,8 +151,8 @@ Future<void> main() async {
   );
 
   final proposalsEnabled = switch (
-      // wire-ok: an environment variable, a boundary string
-      Platform.environment['AIRLOCK_PROPOSALS_ENABLED']?.toLowerCase()) {
+  // wire-ok: an environment variable, a boundary string
+  Platform.environment['AIRLOCK_PROPOSALS_ENABLED']?.toLowerCase()) {
     '1' || 'true' => true,
     _ => false,
   };
@@ -176,13 +180,10 @@ Future<void> main() async {
     entryIndex: entryIndex,
     writeRejection: airlock.writeRejection,
     writeLogbookEntry: airlock.writeLogbookEntry,
+    writeFileGrantOutcome: airlock.writeFileGrantOutcome,
     say: stderr.writeln,
-    onTrajectoryStarted: (trajectory, at, replyEndpoint) =>
-        grants.noteTrajectoryStart(
-          trajectory,
-          at: at,
-          replyEndpoint: replyEndpoint,
-        ),
+    onTrajectoryStarted: (trajectory, at, replyEndpoint) => grants
+        .noteTrajectoryStart(trajectory, at: at, replyEndpoint: replyEndpoint),
     onRulesVersion: grants.noteRulesVersion,
     webAddressReplies: const TeamsReplyRequests(),
     // No writer wired for pinned-body replies yet: when one is, build its
@@ -202,4 +203,3 @@ Future<void> main() async {
   final release = DriverRelease.parseExpected(value);
   return (release: release, ok: release != null);
 }
-
