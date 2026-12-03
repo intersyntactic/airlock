@@ -294,14 +294,14 @@ final class _WatchesProcessSigterm extends Stream<void> {
 
 /// Under is_logbook 0.2.0, [Entry.id] (chain-walking's own space, via
 /// [Entry.previous]) is the [ObjectId] of the entry's bytes — the same
-/// sha256 [EntryId.of] computes over an entry's object text — so chain
-/// identity and content identity are now one id space (see
-/// lib/src/entry_index.dart). A proposal's wire identity
-/// ([Trajectory.consider]'s `proposed`, and the `proposed` field
-/// [readOutcomeOfProposedAction] reads back) is still computed as
-/// [EntryId.of] the entry's `recorded` bytes directly, since that is
+/// sha256 that gives an [EntryId] its hex — so chain identity and content
+/// identity are now one id space (see lib/src/entry_index.dart). A
+/// proposal's wire identity ([Trajectory.consider]'s `proposed`, and the
+/// `proposed` field [readOutcomeOfProposedAction] reads back) is
+/// [EntryId.parse] of that same [Entry.id]'s hex, since [EntryId] is
 /// is_airlock_api's own type, not is_logbook's — equal in value, never in
-/// type.
+/// type. is_shapes is removing [EntryId.of] (0.7.0, once every caller has
+/// moved off); nothing here hashes `recorded` for an [EntryId] anymore.
 
 /// `users-assigned-to-trajectory`'s body: logbook-07 confirmed the shape,
 /// fixed by the logbook and refused in any other (loop_launcher's task 16
@@ -799,8 +799,7 @@ Future<void> runAirlockService({
         }
         answered.add(proposed);
 
-      case Entry(:final kind, :final id, recorded: final recorded, :final body)
-          when kind == _proposedKind:
+      case Entry(:final kind, :final id, :final body) when kind == _proposedKind:
         final onTrajectory = entryIndex.trajectoryOf(id);
         if (onTrajectory == null) {
           // Not on any live trajectory's chain: either stale, or the
@@ -817,7 +816,7 @@ Future<void> runAirlockService({
         // outright, not even buffered, while it's off.
         if (!proposalsEnabled) break;
         final entry = _Buffered(
-          id: EntryId.of(recorded),
+          id: EntryId.parse(id.hex)!,
           body: body,
           trajectory: onTrajectory,
         );
