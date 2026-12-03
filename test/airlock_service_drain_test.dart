@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:is_airlock/is_airlock.dart';
 import 'package:is_logbook_client/is_logbook_client.dart';
+import 'package:is_logbook_format/is_logbook_format.dart' show Kind;
 import 'package:is_shapes/is_shapes.dart' show MissionId;
 import 'package:test/test.dart';
 
