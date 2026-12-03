@@ -2,9 +2,9 @@
 /// .recordedOn] can answer without a `get`.
 ///
 /// Under is_logbook 0.2.0 an entry's id is the [ObjectId] of its bytes —
-/// the same sha256 [EntryId.of] computes over an entry's object text —
-/// so chain identity and content identity are now the same id space: one
-/// entry, one id, found by [EntryId.hex] alongside whatever is on it.
+/// the same sha256 an [EntryId] names for that entry — so chain identity
+/// and content identity are now the same id space: one entry, one id,
+/// found by [EntryId.hex] alongside whatever is on it.
 /// (Under is_journal 0.7.0 these were two different hashes over different
 /// bytes — a landmine this package once hit — which is_logbook's rename of
 /// its wire ids to content hashes retires.) Every entry this package reads

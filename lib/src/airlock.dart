@@ -9,6 +9,7 @@ import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
     show ReplyEndpoint, RepliesUnderWebAddress;
 import 'package:is_docking_station_api/trajectory_followers.dart'
     show
+        CallSettingsChosenRead,
         EventGoesOnTrajectory,
         EventJoinsMission,
         EventNotAdmittedRead,
@@ -846,10 +847,16 @@ Future<void> runAirlockService({
         }
         buffered.clear();
 
-      case Entry(:final kind, :final id, recorded: final recorded)
+      case Entry(
+            :final kind,
+            :final id,
+            :final entryId,
+            recorded: final recorded,
+          )
           when kind == _admittedKind:
         switch (readForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
           recorded,
+          logbookId: id,
           trajectoryMakeup: TrajectoryMakeup.fromJson,
           rulesTable: RulesTable.fromJson,
         )) {
@@ -875,20 +882,21 @@ Future<void> runAirlockService({
             // is_docking_station_api's own doc on UnreadableForTrajectoryFollowers
             // says a rules-enforcing reader "must stop" here; safe to skip
             // instead specifically because this trajectory can never get real
-            // rules now — TrajectoryId.of(recorded) is a pure hash, readable
-            // even though the JSON it names wasn't, so whatever consider() is
-            // holding for it is refused immediately rather than left waiting
-            // on rules that will never arrive.
+            // rules now — TrajectoryId.startedBy(entryId) is a pure hash,
+            // readable even though the JSON it names wasn't, so whatever
+            // consider() is holding for it is refused immediately rather
+            // than left waiting on rules that will never arrive.
             final line = '${id.hex}: admitted entry unreadable: $why';
             say(line);
             await writeLogbookEntry(line);
             await refuseAwaiting(
-              TrajectoryId.of(recorded),
+              TrajectoryId.startedBy(entryId),
               'admitted entry unreadable: $why',
             );
           case MissionEndedRead<TrajectoryMakeup, RulesTable>():
           case TrajectoryClosedRead<TrajectoryMakeup, RulesTable>():
           case RulesVersionRead<TrajectoryMakeup, RulesTable>():
+          case CallSettingsChosenRead<TrajectoryMakeup, RulesTable>():
             // kind == _admittedKind, so readForTrajectoryFollowers only ever
             // reaches its event-admitted-to-mission branch here; that branch
             // never returns any of these cases.
@@ -899,6 +907,7 @@ Future<void> runAirlockService({
           when kind == _rulesVersionKind:
         switch (readForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
           recorded,
+          logbookId: id,
           trajectoryMakeup: TrajectoryMakeup.fromJson,
           rulesTable: RulesTable.fromJson,
         )) {
@@ -925,6 +934,7 @@ Future<void> runAirlockService({
           case NotADecision<TrajectoryMakeup, RulesTable>():
           case MissionEndedRead<TrajectoryMakeup, RulesTable>():
           case TrajectoryClosedRead<TrajectoryMakeup, RulesTable>():
+          case CallSettingsChosenRead<TrajectoryMakeup, RulesTable>():
             // kind == _rulesVersionKind, so readForTrajectoryFollowers only
             // ever reaches its rules-version branch here.
             assert(false, 'rules-version entry read unexpectedly');
@@ -956,6 +966,7 @@ Future<void> runAirlockService({
           RulesTable
         >(
           recorded,
+          logbookId: id,
           trajectoryMakeup: TrajectoryMakeup.fromJson,
           rulesTable: RulesTable.fromJson,
         )) {
@@ -970,6 +981,7 @@ Future<void> runAirlockService({
           MissionEndedRead<TrajectoryMakeup, RulesTable>() ||
           NotADecision<TrajectoryMakeup, RulesTable>() ||
           RulesVersionRead<TrajectoryMakeup, RulesTable>() ||
+          CallSettingsChosenRead<TrajectoryMakeup, RulesTable>() ||
           UnreadableForTrajectoryFollowers<TrajectoryMakeup, RulesTable>() =>
             null,
         };
@@ -1076,7 +1088,7 @@ Future<void> runAirlockService({
         // taken names nothing left to update.
         pendingFileGrants[proposed]?.taken = id;
 
-      case Entry(:final kind, :final id, :final body)
+      case Entry(:final kind, :final id, :final entryId, :final body)
           when kind == _proposedKind:
         final onTrajectory = entryIndex.trajectoryOf(id);
         if (onTrajectory == null) {
@@ -1094,7 +1106,7 @@ Future<void> runAirlockService({
         // outright, not even buffered, while it's off.
         if (!proposalsEnabled) break;
         final entry = _Buffered(
-          id: EntryId.parse(id.hex)!,
+          id: entryId,
           body: body,
           trajectory: onTrajectory,
         );

@@ -10,6 +10,7 @@ import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
     show AddressPrefix, Origin, PathPrefix, WebPath;
 import 'package:test/test.dart';
 
+import 'fake_ids.dart';
 import 'logbook_service_harness.dart';
 
 /// `/`, the prefix every test here grants a web request or fetch under:
@@ -22,7 +23,7 @@ final _wholeSite = PathPrefix.parse('/')!;
 /// real [RulesTable], so there is no real row to name.
 final _fakeRow = AllowedByRow(
   RuleName.parse('fake-row')!,
-  rules: EntryId.of(Uint8List.fromList([0])),
+  rules: fakeEntryId(Uint8List.fromList([0])),
 );
 
 /// A trajectory id, as the hash of some entry that started it. [seed]
@@ -30,7 +31,7 @@ final _fakeRow = AllowedByRow(
 /// back to anything, so what it hashes doesn't matter, only that it's
 /// stable.
 TrajectoryId _id(String seed) =>
-    TrajectoryId.of(Uint8List.fromList(utf8.encode(seed)));
+    fakeTrajectoryId(Uint8List.fromList(utf8.encode(seed)));
 
 /// A [CarriesOutWebRequests] that hands every [GrantedRequest] to [onSend]
 /// and sends back whatever it returns.
@@ -163,7 +164,7 @@ void main() {
   /// care about the decision/result lines, not about proving a real
   /// chain.
   const modelReplyText = 'a reply';
-  final modelProposalId = EntryId.of(utf8.encode('fake model proposal'));
+  final modelProposalId = fakeEntryId(utf8.encode('fake model proposal'));
   final resultBody = jsonEncode({
     'proposed': modelProposalId.hex,
     'result': {'kind': 'ran', 'output': modelReplyText},
@@ -174,7 +175,7 @@ void main() {
     'input': {
       'signIn': 'cam-teams',
       'model': 'claude',
-      'request': EntryId.of(utf8.encode('fake model request')).hex,
+      'request': fakeEntryId(utf8.encode('fake model request')).hex,
     },
   });
   /// Grants a [FetchesFromWeb] or [MakesWebRequests] reach the whole site,
@@ -280,7 +281,7 @@ void main() {
     () async {
       final a = airlock();
       final trajectory = path(a);
-      final proposedId = EntryId.of(utf8.encode('fake proposed for a grant'));
+      final proposedId = fakeEntryId(utf8.encode('fake proposed for a grant'));
 
       final received = ActionProposedByAgentLoop.read(
         jsonEncode({'program': 'read', 'place': [0, 0, 2], 'input': 'a.txt'}),
@@ -321,7 +322,7 @@ void main() {
     () async {
       final a = airlock();
       final trajectory = path(a);
-      final proposedId = EntryId.of(utf8.encode('fake proposed for a write'));
+      final proposedId = fakeEntryId(utf8.encode('fake proposed for a write'));
 
       final received = ActionProposedByAgentLoop.read(
         jsonEncode({
@@ -370,7 +371,7 @@ void main() {
         },
       );
       final trajectory = path(a);
-      final proposedId = EntryId.of(utf8.encode('fake proposed for a denied read'));
+      final proposedId = fakeEntryId(utf8.encode('fake proposed for a denied read'));
 
       final received = ActionProposedByAgentLoop.read(
         jsonEncode({'program': 'read', 'place': [0, 0, 4], 'input': 'a.txt'}),
@@ -566,7 +567,7 @@ void main() {
     () async {
       final a = airlock();
       final trajectory = path(a);
-      final proposedId = EntryId.of(utf8.encode('fake proposed'));
+      final proposedId = fakeEntryId(utf8.encode('fake proposed'));
 
       // Not 'read': an allowed Reads now takes the file grant path (task
       // 100), which writes no outcomeOfProposedAction entry at all.
@@ -595,7 +596,7 @@ void main() {
     'shape as a decided-and-refused result',
     () async {
       final a = airlock();
-      final proposedId = EntryId.of(utf8.encode('fake proposed'));
+      final proposedId = fakeEntryId(utf8.encode('fake proposed'));
 
       await a.writeRejection(proposedId, 'place: not an int');
 
@@ -963,7 +964,7 @@ final class _DirectLink implements ProposesActions {
     if (proposal is! ActionProposedByAgentLoop) {
       throw StateError('test built an unreadable proposal: $body');
     }
-    final proposed = EntryId.of(utf8.encode('direct-link-$place-$body'));
+    final proposed = fakeEntryId(utf8.encode('direct-link-$place-$body'));
     final result = trajectory.results.firstWhere(
       (r) => r.decision.proposed == proposed,
     );

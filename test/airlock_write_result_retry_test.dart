@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import 'package:is_airlock/is_airlock.dart';
 import 'package:test/test.dart';
 
+import 'fake_ids.dart';
+
 /// A [SendsToTheLogbook] that runs [_script] one entry per call — an
 /// [Exception] to throw, or an id to return — so a test can make a
 /// specific call transiently fail without a real logbook.
@@ -23,13 +25,13 @@ final class _ScriptedLogbook implements SendsToTheLogbook {
 
 ObjectId _id(String seed) => ObjectId.of(Uint8List.fromList(seed.codeUnits));
 
-final _trajectory = TrajectoryId.of(Uint8List.fromList('trajectory'.codeUnits));
+final _trajectory = fakeTrajectoryId(Uint8List.fromList('trajectory'.codeUnits));
 final _decision = AirlockDecisionOnAction<int>(
   _trajectory,
   0,
   const Reads(RelativePath.root),
   const Allow.withNoPaths(by: null),
-  proposed: EntryId.of(Uint8List.fromList('proposed'.codeUnits)),
+  proposed: fakeEntryId(Uint8List.fromList('proposed'.codeUnits)),
 );
 
 void main() {

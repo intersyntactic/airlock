@@ -13,7 +13,9 @@ import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
     show AddressPrefix, Origin, PathPrefix, WebPath;
 import 'package:test/test.dart';
 
-final _trajectory = TrajectoryId.of(Uint8List.fromList([1, 2, 3]));
+import 'fake_ids.dart';
+
+final _trajectory = fakeTrajectoryId(Uint8List.fromList([1, 2, 3]));
 final _site = Origin.parse('https://api.example')!;
 final _otherSite = Origin.parse('https://other.example')!;
 final _signIn = SignIn.parse('cam-teams')!;
@@ -22,7 +24,7 @@ final _startingModel = ModelAndSignIn(
   signIn: _startingSignIn,
   model: ModelName.parse('claude-opus-5-5')!,
 );
-final _rulesEntry = EntryId.of(Uint8List.fromList([9, 9, 9]));
+final _rulesEntry = fakeEntryId(Uint8List.fromList([9, 9, 9]));
 
 /// [GrantsReaches.decide], for a one-off call that doesn't need its own
 /// instance: [trajectory]'s own replyEndpoint and address, when given, are
@@ -475,7 +477,7 @@ void main() {
         final decision = decideReach(
           _trajectory,
           CallsTheModel(
-            ModelCallNamingRequestEntry(request: EntryId.of(Uint8List.fromList([1]))),
+            ModelCallNamingRequestEntry(request: fakeEntryId(Uint8List.fromList([1]))),
           ),
           _makeup(),
           version: version,
