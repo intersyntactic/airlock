@@ -11,7 +11,9 @@ library;
 
 import 'dart:typed_data';
 
+import 'package:is_content_id/is_content_id.dart' show ObjectId;
 import 'package:is_logbook_client/is_logbook_client.dart';
+import 'package:is_logbook_format/is_logbook_format.dart' show Kind;
 
 /// The writer refused the entry outright: nothing was added, so sending
 /// it again (once whatever [why] names is fixed) is safe.

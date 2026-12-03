@@ -24,7 +24,8 @@ import 'package:is_file_request_vocabulary/is_file_request_vocabulary.dart'
     show FileRequest;
 import 'package:is_flight_rules/is_flight_rules.dart';
 import 'package:is_logbook_client/is_logbook_client.dart'
-    show CaughtUp, Entry, Kind, ObjectId, Subscribed;
+    show CaughtUp, Entry, Subscribed;
+import 'package:is_logbook_format/is_logbook_format.dart' show Kind;
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
 import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart'
     show ProposedRequest;

@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.1
+
+Fixes the same live bug as 0.9.2: `kindsTheAirlockReads` had no
+`model-request` or `model-request-piece`, so every model call failed
+with `NothingRan("… is not in the logbook")`. Fixed by adding both
+kinds to the set, with the same end-to-end regression test.
+
+Moves to `is_logbook_client` ^0.6.0 (and `is_teams_module` ^0.0.31,
+whose own move to `is_relay` ^0.14.0 is what resolves it) — 0.6.0
+drops its re-exports of `Kind`, `ObjectId`, `EntryId` and
+`TrajectoryId`, so every import of those now names the package that
+actually defines it: `is_logbook_format` for `Kind`, `is_content_id`
+for `ObjectId` (both now direct dependencies), `is_shapes` for the
+other two (already was). No wire change.
+
 ## 0.10.0
 
 Builds airlock's half of file-grants-through-the-logbook (fixes issue

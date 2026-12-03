@@ -11,6 +11,7 @@ import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
         RepliesWithPinnedBodyFields,
         ReplyEndpoint;
 import 'package:is_logbook_client/is_logbook_client.dart';
+import 'package:is_logbook_format/is_logbook_format.dart' show Kind;
 import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
     show AddressPrefix, Origin, PathPrefix, WebPath;
 import 'package:test/test.dart';
