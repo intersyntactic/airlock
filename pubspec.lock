@@ -213,10 +213,10 @@ packages:
     dependency: "direct dev"
     description:
       name: is_logbook
-      sha256: d51ba6049c316fce50c7f1bc670b84a3893c2102d911f8b664cc1ea71c9ba73c
+      sha256: "3acf9a3bdee7d0983fd21fc17ece6abd4db483416e97541095e66db16ddf898a"
       url: "https://pub.dev"
     source: hosted
-    version: "0.5.0"
+    version: "0.5.2"
   is_logbook_client:
     dependency: "direct main"
     description:
