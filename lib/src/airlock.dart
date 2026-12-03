@@ -288,6 +288,8 @@ final _fileDriverServingKind = Kind.parse('file-driver-serving')!;
 final _fileDriverStoppedKind = Kind.parse('file-driver-stopped')!;
 final _fileRequestTakenKind = Kind.parse('file-request-taken')!;
 final _trajectoryClosedKind = Kind.trajectoryClosed;
+final _modelRequestKind = Kind.parse(ModelRequestFromPieces.kind)!;
+final _modelRequestPieceKind = Kind.parse(ModelRequestPiece.kind)!;
 
 /// Every kind the airlock reads from the logbook. Pass to
 /// [LogbookReader.subscribe]'s `kinds` so the airlock asks for exactly
@@ -305,6 +307,8 @@ final kindsTheAirlockReads = {
   _fileDriverStoppedKind,
   _fileRequestTakenKind,
   _trajectoryClosedKind,
+  _modelRequestKind,
+  _modelRequestPieceKind,
 };
 
 /// Merged into [runAirlockService]'s subscription to mean "stop here":

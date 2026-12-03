@@ -318,6 +318,126 @@ List<String> _grantLines(Directory journalDir) => [
     utf8.decode(bytes, allowMalformed: true),
 ].where((text) => text.startsWith('$fileRequestGrantedKind\n')).toList();
 
+/// Writes one [ModelRequestPiece] of [text] on the trajectory's own chain,
+/// extending [previous], and returns its own [EntryId].
+Future<EntryId> _writeModelRequestPiece(
+  LogbookWriter writer,
+  String text, {
+  required ObjectId previous,
+}) async {
+  final body = Uint8List.fromList(
+    utf8.encode(jsonEncode(ModelRequestPiece(text).toJson())),
+  );
+  await writer.write(
+    Kind.parse(ModelRequestPiece.kind)!,
+    body,
+    previous: previous,
+  );
+  return fakeEntryId(
+    Uint8List.fromList([
+      ...utf8.encode('${ModelRequestPiece.kind}\n${previous.hex}\n'),
+      ...body,
+    ]),
+  );
+}
+
+/// Admits and assigns a trajectory, writes one [ModelRequestPiece] of
+/// [text] (used as both the system prompt and the request, joining to its
+/// own sha256), writes the [ModelRequestFromPieces] naming it, then
+/// proposes `AskTheModel` naming that entry — exactly the chain
+/// [runAirlockService] needs to read `model-request` and
+/// `model-request-piece` back off the subscription it asked for (the
+/// regression these two kinds being missing from `kindsTheAirlockReads`
+/// caused: `entryOn` always answered "not in the logbook" and every
+/// model call failed).
+Future<EntryId> _proposeModelCall(
+  LogbookWriter writer,
+  String text, {
+  Map<String, Object?>? makeup,
+  Map<String, Object?>? rulesVersion,
+  String suit = 'suit-1',
+}) async {
+  final (_, assignedHash) = await _admitAndAssign(
+    writer,
+    makeup: makeup,
+    rulesVersion: rulesVersion,
+    suit: suit,
+  );
+  final pieceId = await _writeModelRequestPiece(
+    writer,
+    text,
+    previous: assignedHash,
+  );
+  final pieceObjectId = ObjectId.parse(pieceId.hex)!;
+  final textFromPieces = {
+    'pieces': [pieceId.hex],
+    'sha256': ObjectId.of(utf8.encode(text)).hex,
+  };
+  final requestBody = Uint8List.fromList(
+    utf8.encode(
+      jsonEncode({
+        'systemPrompt': textFromPieces,
+        'request': textFromPieces,
+        'builtFrom': <String>[],
+      }),
+    ),
+  );
+  await writer.write(
+    Kind.parse(ModelRequestFromPieces.kind)!,
+    requestBody,
+    previous: pieceObjectId,
+  );
+  final requestId = fakeEntryId(
+    Uint8List.fromList([
+      ...utf8.encode('${ModelRequestFromPieces.kind}\n${pieceObjectId.hex}\n'),
+      ...requestBody,
+    ]),
+  );
+  final proposedBody = Uint8List.fromList(
+    utf8.encode(
+      jsonEncode({
+        'program': 'model',
+        'place': [0, 0, 0],
+        'input': {'request': requestId.hex},
+      }),
+    ),
+  );
+  final requestObjectId = ObjectId.parse(requestId.hex)!;
+  await writer.write(
+    Kind.parse(ActionProposedByAgentLoop.kind)!,
+    proposedBody,
+    previous: requestObjectId,
+  );
+  return fakeEntryId(
+    Uint8List.fromList([
+      ...utf8.encode(
+        '${ActionProposedByAgentLoop.kind}\n${requestObjectId.hex}\n',
+      ),
+      ...proposedBody,
+    ]),
+  );
+}
+
+/// An [AsksTheModel] that hands [onAsked] the joined system prompt and
+/// request it was given, then answers a canned [FinishedReply].
+final class _FakeAsksTheModel implements AsksTheModel {
+  _FakeAsksTheModel(this.onAsked);
+
+  final void Function(String systemPrompt, String request) onAsked;
+
+  @override
+  Future<Outcome<ModelReply>> askTheModel(
+    ModelSignInName signIn,
+    ModelName model,
+    String systemPrompt,
+    String request, {
+    required void Function(ReplyArriving piece) report,
+  }) async {
+    onAsked(systemPrompt, request);
+    return const Ran(FinishedReply(text: 'ok'));
+  }
+}
+
 void main() {
   late LogbookServiceHarness harness;
 
@@ -336,6 +456,8 @@ void main() {
         'file-driver-serving',
         'file-driver-stopped',
         'file-request-taken',
+        ModelRequestFromPieces.kind,
+        ModelRequestPiece.kind,
       ],
       withReadSocket: true,
       // loop-1 must resolve to this test process's own real uid: the
@@ -762,6 +884,81 @@ void main() {
       reason: 'the stale stopped must not write a second outcome',
     );
   });
+
+  test(
+    'an allowed model call reads its model-request and model-request-piece '
+    'entries back off the subscription, and the driver gets the joined '
+    'text (regression: both kinds were missing from kindsTheAirlockReads, '
+    'so entryOn always answered "not in the logbook" and every model call '
+    'failed)',
+    () async {
+      final proposedId = await _proposeModelCall(
+        LogbookWriter(harness.socketPath),
+        'hello',
+      );
+
+      String? systemPromptAsked;
+      String? requestAsked;
+      final fakeModelDriver = _FakeAsksTheModel((system, request) {
+        systemPromptAsked = system;
+        requestAsked = request;
+      });
+
+      final entryIndex = EntryIndex();
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+        LogbookClient(harness.socketPath),
+        decide: (trajectory, reach, rules) => Allow.toCallTheModel(
+          CallGoesAsStartingModel(
+            ModelAndSignIn(
+              signIn: ModelSignInName.parse('nick-claude-team')!,
+              model: ModelName.parse('claude-opus-5-5')!,
+            ),
+            rules: fakeEntryId(Uint8List.fromList([0])),
+          ),
+        ),
+        entryOn: entryIndex.entryOn,
+      );
+      unawaited(
+        runAirlockService(
+          // Unlike every other test in this file, this one subscribes by
+          // kindsTheAirlockReads, exactly as bin/airlock_service.dart does
+          // in production: the bug this test guards against only shows up
+          // when the subscription is actually filtered by kind, which a
+          // bare .subscribe() (reading every kind) can never catch.
+          subscribe: () => LogbookReader(
+            harness.readSocketPath!,
+          ).subscribe(kinds: kindsTheAirlockReads),
+          airlock: airlock,
+          driversFor: (_) =>
+              (files: null, programs: null, web: null, model: fakeModelDriver),
+          proposalsEnabled: true,
+          entryIndex: entryIndex,
+          writeRejection: airlock.writeRejection,
+          writeLogbookEntry: airlock.writeLogbookEntry,
+          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+          say: (_) {},
+        ),
+      );
+
+      final answer = await _awaitAnswer(harness, proposedId);
+      expect(answer, isNotNull, reason: 'no answer within 2s');
+      final outcome = decodeOutcome(
+        answer!.result,
+        (json, field) => ModelReply.fromJson(json),
+      );
+      expect(
+        outcome,
+        isA<Ran<ModelReply>>(),
+        reason:
+            'entryOn must find the model-request/model-request-piece '
+            'entries, not answer NothingRan("… is not in the logbook") '
+            '(regression). Got: '
+            '${outcome is NothingRan ? outcome.why : outcome}',
+      );
+      expect(systemPromptAsked, 'hello');
+      expect(requestAsked, 'hello');
+    },
+  );
 
   test(
     'builds each trajectory\'s drivers from its own suit, not one fixed set',
