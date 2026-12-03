@@ -406,38 +406,57 @@ _Assigned? _decodeAssigned(Uint8List body) {
   return null;
 }
 
-/// `file-driver-serving`'s `suit` field, read back; null when [body] is
-/// not exactly that shape.
-Suit? _decodeFileDriverServing(Uint8List body) {
+/// `file-driver-serving`'s `suit` and `run` fields, read back; null when
+/// [body] is not exactly that shape. `run` is systemd's own
+/// `$INVOCATION_ID` for this run of the unit — a fresh 128-bit id each
+/// time, opaque here, compared only for equality, never parsed: it is
+/// what tells two same-suit servings apart when the logbook would
+/// otherwise dedupe two root entries of one kind and one body to a
+/// single one (file_driver's own fix, found testing this).
+({Suit suit, String run})? _decodeFileDriverServing(Uint8List body) {
   final Object? json;
   try {
     json = jsonDecode(utf8.decode(body));
   } on FormatException {
     return null;
   }
-  return switch (json) {
-    {'suit': final String suit} when json.length == 1 => Suit.parse(suit),
-    _ => null,
-  };
+  if (json case {'suit': final String suit, 'run': final String run}
+      when json.length == 2) {
+    return switch (Suit.parse(suit)) {
+      final s? => (suit: s, run: run),
+      null => null,
+    };
+  }
+  return null;
 }
 
-/// `file-driver-stopped`'s `suit` field, read back; null when [body] is
-/// not exactly that shape. `result` (systemd's own `$SERVICE_RESULT`) is
-/// checked for shape but never read further: why a suit stopped serving
-/// doesn't change how its pending grants are answered.
-Suit? _decodeFileDriverStopped(Uint8List body) {
+/// `file-driver-stopped`'s `suit` and `run` fields, read back; null when
+/// [body] is not exactly that shape. `result` (systemd's own
+/// `$SERVICE_RESULT`) is checked for shape but never read further: why
+/// a suit stopped serving doesn't change how its pending grants are
+/// answered. `run` is the same opaque id [_decodeFileDriverServing]
+/// reads: a stopped only ends the serving with the same run, never a
+/// run it has already been superseded by.
+({Suit suit, String run})? _decodeFileDriverStopped(Uint8List body) {
   final Object? json;
   try {
     json = jsonDecode(utf8.decode(body));
   } on FormatException {
     return null;
   }
-  return switch (json) {
-    {'suit': final String suit, 'result': final String _}
-        when json.length == 2 =>
-      Suit.parse(suit),
-    _ => null,
-  };
+  if (json
+      case {
+        'suit': final String suit,
+        'run': final String run,
+        'result': final String _,
+      }
+      when json.length == 3) {
+    return switch (Suit.parse(suit)) {
+      final s? => (suit: s, run: run),
+      null => null,
+    };
+  }
+  return null;
 }
 
 /// `file-request-taken`'s `proposed` field, read back; null when [body]
@@ -587,30 +606,34 @@ Future<void> runAirlockService({
   var caughtUp = false;
 
   // The file-grants-through-the-logbook design: a suit's driver is
-  // serving from its own `file-driver-serving` entry until a
-  // `file-driver-stopped`, or a new `serving` with no `stopped` before
-  // it (a power loss). Rebuilt from the backlog the same way as
-  // [answered], before anything is decided.
-  final servingSuits = <Suit>{};
+  // serving, under its own run (systemd's `$INVOCATION_ID`, opaque
+  // here), from its own `file-driver-serving` entry until the
+  // `file-driver-stopped` naming that same run. A new `serving` for a
+  // different run ends whichever run was open before it, even with no
+  // `stopped` in between (a power loss) — a `stopped` for a run that
+  // isn't the one open never ends anything, since it is already-stale.
+  // Rebuilt from the backlog the same way as [answered], before
+  // anything is decided.
+  final openRunOf = <Suit, String>{};
 
   // Keyed by `proposed`, not by suit: an outcome answering a grant (the
   // driver's own, or [endServing]'s) names only `proposed`, so removing
   // it from here never needs to know which suit it was.
   final pendingFileGrants = <EntryId, _PendingFileGrant>{};
 
-  // [suitIsServing] is [servingSuits.contains] bound once rather than
+  // [suitIsServing] is [openRunOf.containsKey] bound once rather than
   // rebuilt per call, so every trajectory the suit builds shares the
-  // one live set.
-  bool suitIsServing(Suit suit) => servingSuits.contains(suit);
+  // one live map.
+  bool suitIsServing(Suit suit) => openRunOf.containsKey(suit);
 
-  // A suit's driver stopped serving (explicitly, or because a new
-  // `serving` superseded it with no `stopped` in between): every grant
-  // of [suit]'s still pending gets the answer its own tip decides —
-  // [NothingRan] extending the grant itself, or [StoppedPartway]
-  // extending its `taken`, since the driver may have carried the
-  // request out before stopping. A write the logbook refuses because
-  // the driver's own outcome already landed first is the design's own
-  // "mutually exclusive" rule working as meant, not a failure to retry.
+  // A suit's driver stopped serving (explicitly, or because a new run
+  // superseded it with no stopped in between): every grant of [suit]'s
+  // still pending gets the answer its own tip decides — [NothingRan]
+  // extending the grant itself, or [StoppedPartway] extending its
+  // `taken`, since the driver may have carried the request out before
+  // stopping. A write the logbook refuses because the driver's own
+  // outcome already landed first is the design's own "mutually
+  // exclusive" rule working as meant, not a failure to retry.
   Future<void> endServing(Suit suit) async {
     final pending = [
       for (final entry in pendingFileGrants.entries)
@@ -641,7 +664,7 @@ Future<void> runAirlockService({
       }
       pendingFileGrants.remove(proposed);
     }
-    servingSuits.remove(suit);
+    openRunOf.remove(suit);
   }
 
   // Case A (task 55): a proposal whose trajectory has no rules or suit
@@ -1005,29 +1028,39 @@ Future<void> runAirlockService({
 
       case Entry(:final kind, :final id, :final body)
           when kind == _fileDriverServingKind:
-        final suit = _decodeFileDriverServing(body);
-        if (suit == null) {
+        final serving = _decodeFileDriverServing(body);
+        if (serving == null) {
           final line = '${id.hex}: not a file-driver-serving entry';
           say(line);
           await writeLogbookEntry(line);
           break;
         }
-        // A new serving with no stopped before it, as after a power
-        // loss, still ends the previous one: every grant it left
-        // pending gets its answer before this suit serves again.
-        if (servingSuits.contains(suit)) await endServing(suit);
-        servingSuits.add(suit);
+        // A new run with no stopped before it, as after a power loss,
+        // still ends whichever run was open: every grant it left
+        // pending gets its answer before this suit serves under the
+        // new one. The same run arriving again (a write this service
+        // itself already saw) changes nothing.
+        final current = openRunOf[serving.suit];
+        if (current != null && current != serving.run) {
+          await endServing(serving.suit);
+        }
+        openRunOf[serving.suit] = serving.run;
 
       case Entry(:final kind, :final id, :final body)
           when kind == _fileDriverStoppedKind:
-        final suit = _decodeFileDriverStopped(body);
-        if (suit == null) {
+        final stopped = _decodeFileDriverStopped(body);
+        if (stopped == null) {
           final line = '${id.hex}: not a file-driver-stopped entry';
           say(line);
           await writeLogbookEntry(line);
           break;
         }
-        if (servingSuits.contains(suit)) await endServing(suit);
+        // Only ends the run it names: a stopped for a run already
+        // superseded by a later serving is stale, and must never end
+        // the one open now.
+        if (openRunOf[stopped.suit] == stopped.run) {
+          await endServing(stopped.suit);
+        }
 
       case Entry(:final kind, :final id, :final body)
           when kind == _fileRequestTakenKind:

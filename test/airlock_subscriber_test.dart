@@ -244,14 +244,30 @@ Future<({EntryId proposed, Object? result})?> _awaitAnswer(
   return null;
 }
 
-/// Writes a `file-driver-serving` entry naming [suit], as the file
-/// driver would on start: without one, nothing in [runAirlockService]
-/// ever grants a file action, same as no driver running at all.
-Future<void> _serving(LogbookWriter writer, {String suit = 'suit-1'}) =>
-    writer.write(
-      Kind.parse('file-driver-serving')!,
-      Uint8List.fromList(utf8.encode(jsonEncode({'suit': suit}))),
-    );
+/// Writes a `file-driver-serving` entry naming [suit] and [run]
+/// (systemd's own `$INVOCATION_ID`, opaque here — a distinct one per
+/// call unless given, so two calls are never byte-identical and
+/// deduped to the one entry), as the file driver would on start:
+/// without one, nothing in [runAirlockService] ever grants a file
+/// action, same as no driver running at all. Returns the [run] used,
+/// for a later `file-driver-stopped` naming the same one.
+Future<String> _serving(
+  LogbookWriter writer, {
+  String suit = 'suit-1',
+  String? run,
+}) async {
+  final theRun = run ?? _uniqueRun();
+  await writer.write(
+    Kind.parse('file-driver-serving')!,
+    Uint8List.fromList(utf8.encode(jsonEncode({'suit': suit, 'run': theRun}))),
+  );
+  return theRun;
+}
+
+/// A `run` value distinct from every other this test file has made,
+/// standing in for systemd's own random `$INVOCATION_ID`.
+int _runCounter = 0;
+String _uniqueRun() => 'run-${_runCounter++}';
 
 /// Like [_propose], but for program `read` at a real [PlaceInTrajectory]
 /// place (`[0, 0, n]`), so the proposal is actually decided through
@@ -518,7 +534,7 @@ void main() {
       'NothingRan extending one never taken, StoppedPartway extending one '
       'that was', () async {
     final writer = LogbookWriter(harness.socketPath);
-    await _serving(writer);
+    final run = await _serving(writer);
     final (_, assignedHash) = await _admitAndAssign(writer);
 
     // Two proposals on the one trajectory, chained in sequence — a
@@ -594,7 +610,9 @@ void main() {
     await writer.write(
       Kind.parse('file-driver-stopped')!,
       Uint8List.fromList(
-        utf8.encode(jsonEncode({'suit': 'suit-1', 'result': 'exit-code'})),
+        utf8.encode(
+          jsonEncode({'suit': 'suit-1', 'run': run, 'result': 'exit-code'}),
+        ),
       ),
     );
 
@@ -621,17 +639,129 @@ void main() {
     );
   });
 
-  // No test here for "a new serving with no stopped before it still
-  // answers the previous session's pending grant": is_logbook_client's
-  // own write() doc says "two chain starts of one kind with one body
-  // are one entry" — and `file-driver-serving`'s body is exactly
-  // `{"suit"}`, nothing else, so two same-suit servings with no
-  // `stopped` between them are byte-identical and dedupe to the one
-  // entry already in the log. The subscription this service reads
-  // never sees a second arrival to react to, so the implicit-stop
-  // branch below can't be driven through the real wire format as the
-  // design is written today — flagged upstream, not a gap in this
-  // package's own handling of whatever the logbook does deliver.
+  test('a new serving under a different run ends the previous one\'s own '
+      'pending grant, with no stopped at all (a power loss, '
+      'file-grants-through-the-logbook)', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    await _serving(writer, run: 'run-a');
+    final proposedId = await _proposeReadAtRealPlace(writer, 0);
+
+    final entryIndex = EntryIndex();
+    final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+      LogbookClient(harness.socketPath),
+      decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
+      entryOn: entryIndex.entryOn,
+    );
+    final caughtUp = Completer<void>();
+    unawaited(
+      runAirlockService(
+        subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
+        airlock: airlock,
+        driversFor: (_) =>
+            const (files: null, programs: null, web: null, model: null),
+        proposalsEnabled: true,
+        entryIndex: entryIndex,
+        writeRejection: airlock.writeRejection,
+        writeLogbookEntry: airlock.writeLogbookEntry,
+        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+        say: (line) {
+          if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
+            caughtUp.complete();
+          }
+        },
+      ),
+    );
+    await caughtUp.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => fail('service never reported caught up'),
+    );
+    // Same race as above: a moment for the backlog's own grant to land
+    // before the second `serving` is written.
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(_grantLines(harness.journalDir), hasLength(1));
+
+    // No `file-driver-stopped` at all, and a different run: the new
+    // serving alone must still close out run-a's pending grant.
+    await _serving(writer, run: 'run-b');
+
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(answer, isNotNull, reason: 'no answer within 2s');
+    expect(
+      decodeOutcome(
+        answer!.result,
+        (json, field) => decodeReadResult(json, field),
+      ),
+      isA<NothingRan>(),
+    );
+  });
+
+  test('a stale file-driver-stopped, for a run already superseded by a new '
+      'serving, never ends the one open now', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    await _serving(writer, run: 'run-a');
+    final proposedId = await _proposeReadAtRealPlace(writer, 0);
+
+    final entryIndex = EntryIndex();
+    final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+      LogbookClient(harness.socketPath),
+      decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
+      entryOn: entryIndex.entryOn,
+    );
+    final caughtUp = Completer<void>();
+    unawaited(
+      runAirlockService(
+        subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
+        airlock: airlock,
+        driversFor: (_) =>
+            const (files: null, programs: null, web: null, model: null),
+        proposalsEnabled: true,
+        entryIndex: entryIndex,
+        writeRejection: airlock.writeRejection,
+        writeLogbookEntry: airlock.writeLogbookEntry,
+        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+        say: (line) {
+          if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
+            caughtUp.complete();
+          }
+        },
+      ),
+    );
+    await caughtUp.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => fail('service never reported caught up'),
+    );
+    // Same race as above: a moment for the backlog's own grant to land
+    // before run-b is written — the proposal is only decided once
+    // caught up, so the grant it answers must exist before run-b can
+    // retroactively answer it, same as the test above.
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(_grantLines(harness.journalDir), hasLength(1));
+
+    // run-b ends run-a's own session, answering its pending grant.
+    await _serving(writer, run: 'run-b');
+    final answered = await _awaitAnswer(harness, proposedId);
+    expect(answered, isNotNull, reason: 'run-b should have closed this out');
+
+    // A stale stopped for run-a, arriving late, must change nothing —
+    // there is no second answer to write, and no crash either.
+    await writer.write(
+      Kind.parse('file-driver-stopped')!,
+      Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({'suit': 'suit-1', 'run': 'run-a', 'result': 'exit-code'}),
+        ),
+      ),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(
+      _entries(harness.journalDir).where((bytes) {
+        final text = utf8.decode(bytes, allowMalformed: true);
+        return text.startsWith('$outcomeOfProposedActionKind\n');
+      }),
+      hasLength(1),
+      reason: 'the stale stopped must not write a second outcome',
+    );
+  });
 
   test(
     'builds each trajectory\'s drivers from its own suit, not one fixed set',
