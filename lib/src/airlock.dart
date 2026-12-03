@@ -249,6 +249,8 @@ final _proposedKind = Kind.parse(ActionProposedByAgentLoop.kind)!;
 final _resultKind = Kind.parse(outcomeOfProposedActionKind)!;
 final _fileRequestGrantedKind = Kind.parse(fileRequestGrantedKind)!;
 final _trajectoryClosedKind = Kind.trajectoryClosed;
+final _modelRequestKind = Kind.parse(ModelRequestFromPieces.kind)!;
+final _modelRequestPieceKind = Kind.parse(ModelRequestPiece.kind)!;
 
 /// Every kind the airlock reads from the logbook. Pass to
 /// [LogbookReader.subscribe]'s `kinds` so the airlock asks for exactly
@@ -263,6 +265,8 @@ final kindsTheAirlockReads = {
   _resultKind,
   _fileRequestGrantedKind,
   _trajectoryClosedKind,
+  _modelRequestKind,
+  _modelRequestPieceKind,
 };
 
 /// Merged into [runAirlockService]'s subscription to mean "stop here":

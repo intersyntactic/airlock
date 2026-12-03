@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.2
+
+Fixes a live bug: `kindsTheAirlockReads` (the kinds `runAirlockService`
+subscribes to) had no `model-request` or `model-request-piece`, so a
+loop's model call always failed — `entryOn` could never find the
+entries it names, answering `NothingRan("… is not in the logbook")`
+for every call, even though the rest of the stack (the loop's proposal,
+the airlock's grant, the Teams failure notice) worked. Fixed by adding
+both kinds to the set. A new end-to-end test writes a real
+`model-request`/`model-request-piece` pair, subscribes by
+`kindsTheAirlockReads` (as `bin/airlock_service.dart` does, unlike this
+file's other tests), and checks the model driver gets the joined text.
+Same lock as 0.9.1 — nothing else changes.
+
 ## 0.9.1
 
 Locks `is_sign_in_vocabulary` and `is_web_address_vocabulary` to
