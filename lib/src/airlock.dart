@@ -9,6 +9,7 @@ import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
     show ReplyEndpoint, RepliesUnderWebAddress;
 import 'package:is_docking_station_api/trajectory_followers.dart'
     show
+        CallSettingsChosenRead,
         EventGoesOnTrajectory,
         EventJoinsMission,
         EventNotAdmittedRead,
@@ -637,6 +638,7 @@ Future<void> runAirlockService({
           when kind == _admittedKind:
         switch (readForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
           recorded,
+          logbookId: id,
           trajectoryMakeup: TrajectoryMakeup.fromJson,
           rulesTable: RulesTable.fromJson,
         )) {
@@ -676,6 +678,7 @@ Future<void> runAirlockService({
           case MissionEndedRead<TrajectoryMakeup, RulesTable>():
           case TrajectoryClosedRead<TrajectoryMakeup, RulesTable>():
           case RulesVersionRead<TrajectoryMakeup, RulesTable>():
+          case CallSettingsChosenRead<TrajectoryMakeup, RulesTable>():
             // kind == _admittedKind, so readForTrajectoryFollowers only ever
             // reaches its event-admitted-to-mission branch here; that branch
             // never returns any of these cases.
@@ -686,6 +689,7 @@ Future<void> runAirlockService({
           when kind == _rulesVersionKind:
         switch (readForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
           recorded,
+          logbookId: id,
           trajectoryMakeup: TrajectoryMakeup.fromJson,
           rulesTable: RulesTable.fromJson,
         )) {
@@ -712,6 +716,7 @@ Future<void> runAirlockService({
           case NotADecision<TrajectoryMakeup, RulesTable>():
           case MissionEndedRead<TrajectoryMakeup, RulesTable>():
           case TrajectoryClosedRead<TrajectoryMakeup, RulesTable>():
+          case CallSettingsChosenRead<TrajectoryMakeup, RulesTable>():
             // kind == _rulesVersionKind, so readForTrajectoryFollowers only
             // ever reaches its rules-version branch here.
             assert(false, 'rules-version entry read unexpectedly');
@@ -740,6 +745,7 @@ Future<void> runAirlockService({
         // from this case.
         final closed = switch (readForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
           recorded,
+          logbookId: id,
           trajectoryMakeup: TrajectoryMakeup.fromJson,
           rulesTable: RulesTable.fromJson,
         )) {
@@ -754,6 +760,7 @@ Future<void> runAirlockService({
           MissionEndedRead<TrajectoryMakeup, RulesTable>() ||
           NotADecision<TrajectoryMakeup, RulesTable>() ||
           RulesVersionRead<TrajectoryMakeup, RulesTable>() ||
+          CallSettingsChosenRead<TrajectoryMakeup, RulesTable>() ||
           UnreadableForTrajectoryFollowers<TrajectoryMakeup, RulesTable>() =>
             null,
         };

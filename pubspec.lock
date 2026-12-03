@@ -189,10 +189,10 @@ packages:
     dependency: "direct main"
     description:
       name: is_docking_station_api
-      sha256: fd9903e90a012defa263cd4c606780df0a2b02a9ce0e4b746bb0c0e599e0f3a9
+      sha256: "3aad6858289b688eb9b4e1459345fe1a1775c147f8d1ca153ec587d6734e79b3"
       url: "https://pub.dev"
     source: hosted
-    version: "0.15.0"
+    version: "0.16.0"
   is_file_request_vocabulary:
     dependency: "direct main"
     description:
@@ -269,10 +269,10 @@ packages:
     dependency: transitive
     description:
       name: is_relay
-      sha256: "04b3408045df2e493fc20f4ec33a81dbb3c239b87ccf0b7c0978d71ab70c0acb"
+      sha256: "26787f3755a3853ef7afa36ca5c81ffc69e8fa5cfb0e8f2c52b64e8371e57f5d"
       url: "https://pub.dev"
     source: hosted
-    version: "0.11.0"
+    version: "0.12.0"
   is_shapes:
     dependency: "direct dev"
     description:
@@ -293,10 +293,10 @@ packages:
     dependency: "direct main"
     description:
       name: is_teams_module
-      sha256: c50e087a5279c0f54e5379cd6e3b0160babf6698261ebc696496aae6cac8f3fc
+      sha256: "9b1e29a4338f42f7cb3e56de5256eaf5791d32ca5417263743fc449661627d55"
       url: "https://pub.dev"
     source: hosted
-    version: "0.0.27"
+    version: "0.0.29"
   is_tool_definition_vocabulary:
     dependency: transitive
     description:
