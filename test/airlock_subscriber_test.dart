@@ -107,6 +107,72 @@ final _rulesVersionJson = {
   'rules': <Object?>[],
 };
 
+/// The account [_callSettingsChooser] names, under the person
+/// [_callSettingsPerson] on a `rules-version`'s own people list — the
+/// chooser every call-settings-chosen test here uses.
+const _callSettingsChooser = 'teams:nick-account';
+const _callSettingsPerson = 'nick';
+
+/// A `rules-version` whose table has one [MayChooseCallSettings] row,
+/// named [row], letting [_callSettingsPerson] (`who: anyone` when
+/// [anyone] is true) choose any sign-in/model/effort anywhere — what
+/// [_fakeCallSettingsChosenBody]'s own settings are judged against to
+/// produce a [ChoiceAllowed].
+Map<String, Object?> _rulesVersionWithChooseCallSettingsRow({
+  String row = 'nick-may-choose',
+  bool anyone = false,
+}) => {
+  'format': 'v1',
+  'startingModel': {'signIn': 'nick-claude-team', 'model': 'claude-opus-5-5'},
+  'people': <String, Object?>{
+    _callSettingsPerson: [_callSettingsChooser],
+  },
+  'rules': [
+    {
+      'name': row,
+      'who': anyone ? 'anyone' : {'person': _callSettingsPerson},
+      'where': 'anywhere',
+      'allows': {
+        'kind': 'chooseCallSettings',
+        'signIn': 'nick-claude-team',
+        'models': 'any',
+        'effort': 'any',
+      },
+    },
+  ],
+};
+
+/// A `rules-version` whose people list names [_callSettingsPerson], but
+/// whose table has no row at all — [ChoiceAllowed] can never be reached
+/// for them, only [NoRowCoversChoice].
+final _rulesVersionWithPersonButNoRow = {
+  'format': 'v1',
+  'startingModel': {'signIn': 'nick-claude-team', 'model': 'claude-opus-5-5'},
+  'people': <String, Object?>{
+    _callSettingsPerson: [_callSettingsChooser],
+  },
+  'rules': <Object?>[],
+};
+
+/// One `call-settings-chosen` entry's own body: [chooser] chose
+/// `nick-claude-team`/`claude-opus-5-5` at `medium`, in the relayed entry
+/// named [event] (`ObjectId.of(utf8.encode(seed)).hex` for whichever seed
+/// [_admitAndAssign] admitted the trajectory under).
+Map<String, Object?> _fakeCallSettingsChosenBody({
+  required String event,
+  String chooser = _callSettingsChooser,
+}) => {
+  'choiceFormat': 1,
+  'event': event,
+  'chooser': chooser,
+  'settings': {
+    'signIn': 'nick-claude-team',
+    'model': 'claude-opus-5-5',
+    'effort': 'medium',
+  },
+  'how': 'chosenInDialog',
+};
+
 /// A trajectory's makeup, fixed at admission: no programs, no tools —
 /// nothing in this file's tests reaches [TrajectoryMakeup.allowsProgram].
 final _makeupJson = {
@@ -319,6 +385,35 @@ List<String> _grantLines(Directory journalDir) => [
     utf8.decode(bytes, allowMalformed: true),
 ].where((text) => text.startsWith('$fileRequestGrantedKind\n')).toList();
 
+/// Every [kind] entry's own body, decoded, in [journalDir] so far — the
+/// same `<kind>\n<previous>\n<body>` reading [_grantLines] uses, for a kind
+/// whose body is a JSON object rather than a line of text.
+List<JsonObject> _entriesOfKind(Directory journalDir, String kind) => [
+  for (final bytes in _entries(journalDir))
+    utf8.decode(bytes, allowMalformed: true),
+].where((text) => text.startsWith('$kind\n')).map((text) {
+  final start = text.indexOf('{');
+  return JsonObject.decode(text.substring(start));
+}).toList();
+
+/// Polls [read] every 20ms until it answers non-null, or fails the test
+/// after [timeout]: for a value a closure captures as a side effect of
+/// [runAirlockService] reading a fake entry, with no logbook write of its
+/// own to poll for (same shape as [_awaitAnswer], for values outside the
+/// logbook).
+Future<T> _awaitValue<T extends Object>(
+  T? Function() read, {
+  Duration timeout = const Duration(seconds: 2),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (DateTime.now().isBefore(deadline)) {
+    final value = read();
+    if (value != null) return value;
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+  fail('value never arrived within $timeout');
+}
+
 /// Writes one [ModelRequestPiece] of [text] on the trajectory's own chain,
 /// extending [previous], and returns its own [EntryId].
 Future<EntryId> _writeModelRequestPiece(
@@ -459,6 +554,9 @@ void main() {
         'file-request-taken',
         ModelRequestFromPieces.kind,
         ModelRequestPiece.kind,
+        'call-settings-chosen',
+        AirlockAllowedCallSettingsChoice.kind,
+        AirlockRefusedCallSettingsChoice.kind,
       ],
       withReadSocket: true,
       // loop-1 must resolve to this test process's own real uid: the
@@ -502,6 +600,8 @@ void main() {
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
+          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
           writeFileGrantOutcome: airlock.writeFileGrantOutcome,
           say: (_) {},
         ),
@@ -565,6 +665,8 @@ void main() {
         entryIndex: entryIndex,
         writeRejection: airlock.writeRejection,
         writeLogbookEntry: airlock.writeLogbookEntry,
+        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
         writeFileGrantOutcome: airlock.writeFileGrantOutcome,
         say: (line) {
           if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
@@ -633,6 +735,8 @@ void main() {
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
+          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
           writeFileGrantOutcome: airlock.writeFileGrantOutcome,
           say: (_) {},
         ),
@@ -705,6 +809,8 @@ void main() {
         entryIndex: entryIndex,
         writeRejection: airlock.writeRejection,
         writeLogbookEntry: airlock.writeLogbookEntry,
+        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
         writeFileGrantOutcome: airlock.writeFileGrantOutcome,
         say: (line) {
           if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
@@ -786,6 +892,8 @@ void main() {
         entryIndex: entryIndex,
         writeRejection: airlock.writeRejection,
         writeLogbookEntry: airlock.writeLogbookEntry,
+        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
         writeFileGrantOutcome: airlock.writeFileGrantOutcome,
         say: (line) {
           if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
@@ -841,6 +949,8 @@ void main() {
         entryIndex: entryIndex,
         writeRejection: airlock.writeRejection,
         writeLogbookEntry: airlock.writeLogbookEntry,
+        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
         writeFileGrantOutcome: airlock.writeFileGrantOutcome,
         say: (line) {
           if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
@@ -937,6 +1047,10 @@ void main() {
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
           writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+          writeAllowedCallSettingsChoice:
+              airlock.writeAllowedCallSettingsChoice,
+          writeRefusedCallSettingsChoice:
+              airlock.writeRefusedCallSettingsChoice,
           say: (_) {},
         ),
       );
@@ -989,6 +1103,8 @@ void main() {
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
+          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
           writeFileGrantOutcome: airlock.writeFileGrantOutcome,
           say: (_) {},
         ),
@@ -1052,6 +1168,8 @@ void main() {
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
+          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
           writeFileGrantOutcome: airlock.writeFileGrantOutcome,
           say: (_) {},
         ),
@@ -1099,6 +1217,8 @@ void main() {
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
+          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
           writeFileGrantOutcome: airlock.writeFileGrantOutcome,
           say: (_) {},
         ),
@@ -1196,6 +1316,8 @@ void main() {
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
+          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
           writeFileGrantOutcome: airlock.writeFileGrantOutcome,
           say: (_) {},
         ),
@@ -1289,6 +1411,8 @@ void main() {
         entryIndex: entryIndex,
         writeRejection: airlock.writeRejection,
         writeLogbookEntry: airlock.writeLogbookEntry,
+        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
         writeFileGrantOutcome: airlock.writeFileGrantOutcome,
         say: (_) {},
       ),
@@ -1333,6 +1457,8 @@ void main() {
         entryIndex: entryIndex,
         writeRejection: airlock.writeRejection,
         writeLogbookEntry: airlock.writeLogbookEntry,
+        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
         writeFileGrantOutcome: airlock.writeFileGrantOutcome,
         say: (_) {},
       ),
@@ -1397,6 +1523,8 @@ void main() {
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
+          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
           writeFileGrantOutcome: airlock.writeFileGrantOutcome,
           say: (_) {},
         ),
@@ -1472,6 +1600,8 @@ void main() {
           entryIndex: entryIndex,
           writeRejection: airlock.writeRejection,
           writeLogbookEntry: airlock.writeLogbookEntry,
+          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
           writeFileGrantOutcome: airlock.writeFileGrantOutcome,
           say: (_) {},
           onTrajectoryStarted: (trajectory, at, replyEndpoint) {
@@ -1549,6 +1679,8 @@ void main() {
         entryIndex: entryIndex,
         writeRejection: airlock.writeRejection,
         writeLogbookEntry: airlock.writeLogbookEntry,
+        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
         writeFileGrantOutcome: airlock.writeFileGrantOutcome,
         say: (_) {},
         onTrajectoryStarted: (trajectory, at, replyEndpoint) {
@@ -1661,6 +1793,8 @@ void main() {
         entryIndex: entryIndex,
         writeRejection: airlock.writeRejection,
         writeLogbookEntry: airlock.writeLogbookEntry,
+        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
         writeFileGrantOutcome: airlock.writeFileGrantOutcome,
         say: (_) {},
       ),
@@ -1762,6 +1896,8 @@ void main() {
         entryIndex: entryIndex,
         writeRejection: airlock.writeRejection,
         writeLogbookEntry: airlock.writeLogbookEntry,
+        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
         writeFileGrantOutcome: airlock.writeFileGrantOutcome,
         say: (_) {},
       ),
@@ -1783,4 +1919,581 @@ void main() {
     expect(outcome, isA<NothingRan>());
     expect((outcome as NothingRan).why, contains('closed'));
   });
+
+  test(
+    'a call-settings-chosen entry a MayChooseCallSettings row covers is '
+    'allowed: written as an airlock-allowed-call-settings-choice entry '
+    'naming the row/person/rules/settings, and onCallSettingsChosen '
+    'fires with the trajectory and the same decision (task 128)',
+    () async {
+      final writer = LogbookWriter(harness.socketPath);
+      const seed = 'cs-allowed-event';
+      final (trajectoryId, _) = await _admitAndAssign(
+        writer,
+        rulesVersion: _rulesVersionWithChooseCallSettingsRow(),
+        seed: seed,
+      );
+      await writer.write(
+        Kind.parse('call-settings-chosen')!,
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode(
+              _fakeCallSettingsChosenBody(
+                event: ObjectId.of(utf8.encode(seed)).hex,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final entryIndex = EntryIndex();
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+        LogbookClient(harness.socketPath),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
+        entryOn: entryIndex.entryOn,
+      );
+
+      TrajectoryId? firedTrajectory;
+      CallChoiceDecision? firedDecision;
+      unawaited(
+        runAirlockService(
+          subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
+          airlock: airlock,
+          driversFor: (_) =>
+              const (files: null, programs: null, web: null, model: null),
+          proposalsEnabled: true,
+          entryIndex: entryIndex,
+          writeRejection: airlock.writeRejection,
+          writeLogbookEntry: airlock.writeLogbookEntry,
+          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+          onCallSettingsChosen: (trajectory, decision) {
+            firedTrajectory = trajectory;
+            firedDecision = decision;
+          },
+          say: (_) {},
+        ),
+      );
+
+      final written = await _awaitValue(() {
+        final entries = _entriesOfKind(
+          harness.journalDir,
+          AirlockAllowedCallSettingsChoice.kind,
+        );
+        return entries.isEmpty ? null : entries.single;
+      });
+      final allowed = AirlockAllowedCallSettingsChoice.fromJson(written);
+      expect(allowed.trajectoryId, trajectoryId);
+      expect(allowed.chooser, ActorId.parse(_callSettingsChooser));
+      expect(allowed.person, PersonName.parse(_callSettingsPerson));
+      expect(allowed.row, RuleName.parse('nick-may-choose'));
+      expect(allowed.settings.signIn, ModelSignInName.parse('nick-claude-team'));
+      expect(allowed.settings.model, ModelName.parse('claude-opus-5-5'));
+      expect(allowed.effortChosen, Effort.medium);
+      expect(
+        _entriesOfKind(
+          harness.journalDir,
+          AirlockRefusedCallSettingsChoice.kind,
+        ),
+        isEmpty,
+      );
+
+      await _awaitValue(() => firedTrajectory);
+      expect(firedTrajectory, trajectoryId);
+      expect(firedDecision!.allowed.row, RuleName.parse('nick-may-choose'));
+    },
+  );
+
+  test(
+    'a call-settings-chosen entry whose chooser resolves to no one on the '
+    'rules version\'s people list is refused as ChooserIsOnNoList, writes '
+    'no allowed choice, and never fires onCallSettingsChosen',
+    () async {
+      final writer = LogbookWriter(harness.socketPath);
+      const seed = 'cs-no-list-event';
+      final (trajectoryId, _) = await _admitAndAssign(
+        writer,
+        rulesVersion: _rulesVersionWithChooseCallSettingsRow(),
+        seed: seed,
+      );
+      await writer.write(
+        Kind.parse('call-settings-chosen')!,
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode(
+              _fakeCallSettingsChosenBody(
+                event: ObjectId.of(utf8.encode(seed)).hex,
+                chooser: 'teams:unknown-account',
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final entryIndex = EntryIndex();
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+        LogbookClient(harness.socketPath),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
+        entryOn: entryIndex.entryOn,
+      );
+
+      var onCallSettingsChosenCalled = false;
+      unawaited(
+        runAirlockService(
+          subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
+          airlock: airlock,
+          driversFor: (_) =>
+              const (files: null, programs: null, web: null, model: null),
+          proposalsEnabled: true,
+          entryIndex: entryIndex,
+          writeRejection: airlock.writeRejection,
+          writeLogbookEntry: airlock.writeLogbookEntry,
+          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+          onCallSettingsChosen: (trajectory, decision) {
+            onCallSettingsChosenCalled = true;
+          },
+          say: (_) {},
+        ),
+      );
+
+      final written = await _awaitValue(() {
+        final entries = _entriesOfKind(
+          harness.journalDir,
+          AirlockRefusedCallSettingsChoice.kind,
+        );
+        return entries.isEmpty ? null : entries.single;
+      });
+      final refused = AirlockRefusedCallSettingsChoice.fromJson(written);
+      expect(refused.trajectoryId, trajectoryId);
+      expect(refused.chooser, ActorId.parse('teams:unknown-account'));
+      expect(refused.reason, isA<ChooserIsOnNoList>());
+      expect(
+        _entriesOfKind(
+          harness.journalDir,
+          AirlockAllowedCallSettingsChoice.kind,
+        ),
+        isEmpty,
+      );
+      expect(onCallSettingsChosenCalled, isFalse);
+    },
+  );
+
+  test(
+    'a call-settings-chosen entry whose chooser is on the people list, but '
+    'whose rules version has no row covering the settings, is refused as '
+    'NoRowLetsPersonChoose',
+    () async {
+      final writer = LogbookWriter(harness.socketPath);
+      const seed = 'cs-no-row-event';
+      final (trajectoryId, _) = await _admitAndAssign(
+        writer,
+        rulesVersion: _rulesVersionWithPersonButNoRow,
+        seed: seed,
+      );
+      await writer.write(
+        Kind.parse('call-settings-chosen')!,
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode(
+              _fakeCallSettingsChosenBody(
+                event: ObjectId.of(utf8.encode(seed)).hex,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final entryIndex = EntryIndex();
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+        LogbookClient(harness.socketPath),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
+        entryOn: entryIndex.entryOn,
+      );
+
+      unawaited(
+        runAirlockService(
+          subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
+          airlock: airlock,
+          driversFor: (_) =>
+              const (files: null, programs: null, web: null, model: null),
+          proposalsEnabled: true,
+          entryIndex: entryIndex,
+          writeRejection: airlock.writeRejection,
+          writeLogbookEntry: airlock.writeLogbookEntry,
+          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+          say: (_) {},
+        ),
+      );
+
+      final written = await _awaitValue(() {
+        final entries = _entriesOfKind(
+          harness.journalDir,
+          AirlockRefusedCallSettingsChoice.kind,
+        );
+        return entries.isEmpty ? null : entries.single;
+      });
+      final refused = AirlockRefusedCallSettingsChoice.fromJson(written);
+      expect(refused.trajectoryId, trajectoryId);
+      expect(refused.reason, isA<NoRowLetsPersonChoose>());
+      expect(
+        (refused.reason as NoRowLetsPersonChoose).person,
+        PersonName.parse(_callSettingsPerson),
+      );
+      expect(
+        _entriesOfKind(
+          harness.journalDir,
+          AirlockAllowedCallSettingsChoice.kind,
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'a call-settings-chosen entry read before any rules-version is '
+    'refused as NoRulesEntry — the one judging branch that never calls '
+    'choiceUnderRules at all, since there is no rules version to judge '
+    'against',
+    () async {
+      const seed = 'cs-norules-event';
+      final admittedBody = Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({
+            'decisionFormat': 2,
+            'event': ObjectId.of(utf8.encode(seed)).hex,
+            'by': 'rules',
+            'translatedEvent': {
+              'case': 'message-said',
+              'addressInExternalSystem': 'fake:address-norules',
+            },
+            'startsMission': true,
+            'startsTrajectory': true,
+            'trajectoryMakeup': _makeupJson,
+            'startsTurn': true,
+          }),
+        ),
+      );
+      final admitted = _fakeEntry(
+        'event-admitted-to-mission',
+        null,
+        admittedBody,
+      );
+      final trajectoryId = fakeTrajectoryId(admitted.recorded);
+
+      final assignedBody = Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({
+            'trajectory': trajectoryId.hex,
+            'mission': fakeMissionId(admitted.recorded).hex,
+            'loopUser': 'loop-1',
+            'suit': 'suit-1',
+          }),
+        ),
+      );
+      final assigned = _fakeEntry(
+        'users-assigned-to-trajectory',
+        null,
+        assignedBody,
+        trajectory: trajectoryId,
+      );
+
+      final choice = _fakeEntry(
+        'call-settings-chosen',
+        null,
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode(
+              _fakeCallSettingsChosenBody(
+                event: ObjectId.of(utf8.encode(seed)).hex,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final entryIndex = EntryIndex();
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+        LogbookClient(harness.socketPath),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
+        entryOn: entryIndex.entryOn,
+      );
+
+      unawaited(
+        runAirlockService(
+          subscribe: () => Stream.fromIterable([
+            admitted,
+            assigned,
+            choice,
+            const CaughtUp(null),
+          ]),
+          airlock: airlock,
+          driversFor: (_) =>
+              const (files: null, programs: null, web: null, model: null),
+          proposalsEnabled: true,
+          entryIndex: entryIndex,
+          writeRejection: airlock.writeRejection,
+          writeLogbookEntry: airlock.writeLogbookEntry,
+          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+          say: (_) {},
+        ),
+      );
+
+      final written = await _awaitValue(() {
+        final entries = _entriesOfKind(
+          harness.journalDir,
+          AirlockRefusedCallSettingsChoice.kind,
+        );
+        return entries.isEmpty ? null : entries.single;
+      });
+      final refused = AirlockRefusedCallSettingsChoice.fromJson(written);
+      expect(refused.trajectoryId, trajectoryId);
+      expect(refused.reason, isA<NoRulesEntry>());
+    },
+  );
+
+  test(
+    'a call-settings-chosen entry naming an event with no admission on '
+    'record is skipped and logged, never judged, since the trajectory it '
+    'is for can\'t be found',
+    () async {
+      final writer = LogbookWriter(harness.socketPath);
+      await _admitAndAssign(
+        writer,
+        rulesVersion: _rulesVersionWithChooseCallSettingsRow(),
+        seed: 'cs-unrelated-admission',
+      );
+      await writer.write(
+        Kind.parse('call-settings-chosen')!,
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode(
+              _fakeCallSettingsChosenBody(
+                event: ObjectId.of(utf8.encode('cs-never-admitted')).hex,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final entryIndex = EntryIndex();
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+        LogbookClient(harness.socketPath),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
+        entryOn: entryIndex.entryOn,
+      );
+
+      unawaited(
+        runAirlockService(
+          subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
+          airlock: airlock,
+          driversFor: (_) =>
+              const (files: null, programs: null, web: null, model: null),
+          proposalsEnabled: true,
+          entryIndex: entryIndex,
+          writeRejection: airlock.writeRejection,
+          writeLogbookEntry: airlock.writeLogbookEntry,
+          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+          say: (_) {},
+        ),
+      );
+
+      await _awaitValue(() {
+        final lines = _skippedEntryLines(harness.journalDir);
+        return lines.isEmpty ? null : lines;
+      });
+      expect(
+        _entriesOfKind(
+          harness.journalDir,
+          AirlockAllowedCallSettingsChoice.kind,
+        ),
+        isEmpty,
+      );
+      expect(
+        _entriesOfKind(
+          harness.journalDir,
+          AirlockRefusedCallSettingsChoice.kind,
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'a call-settings-chosen entry read again after its own '
+    'airlock-allowed-call-settings-choice entry has already rebuilt '
+    'judgedChoices (the backlog shape a restart reads) is skipped, not '
+    're-judged — a fabricated echo entry pins the rebuild itself, rather '
+    'than relying on the write\'s own content-addressing to mask a '
+    're-judge that still happened',
+    () async {
+      final rulesVersion = _fakeEntry(
+        'rules-version',
+        null,
+        Uint8List.fromList(
+          utf8.encode(jsonEncode(_rulesVersionWithChooseCallSettingsRow())),
+        ),
+      );
+      const seed = 'cs-twice-event';
+      final admittedBody = Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({
+            'decisionFormat': 2,
+            'event': ObjectId.of(utf8.encode(seed)).hex,
+            'by': 'rules',
+            'translatedEvent': {
+              'case': 'message-said',
+              'addressInExternalSystem': 'fake:address-twice',
+            },
+            'startsMission': true,
+            'startsTrajectory': true,
+            'trajectoryMakeup': _makeupJson,
+            'startsTurn': true,
+          }),
+        ),
+      );
+      final admitted = _fakeEntry(
+        'event-admitted-to-mission',
+        null,
+        admittedBody,
+      );
+      final trajectoryId = fakeTrajectoryId(admitted.recorded);
+
+      final assignedBody = Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({
+            'trajectory': trajectoryId.hex,
+            'mission': fakeMissionId(admitted.recorded).hex,
+            'loopUser': 'loop-1',
+            'suit': 'suit-1',
+          }),
+        ),
+      );
+      final assigned = _fakeEntry(
+        'users-assigned-to-trajectory',
+        null,
+        assignedBody,
+        trajectory: trajectoryId,
+      );
+
+      final choice = _fakeEntry(
+        'call-settings-chosen',
+        null,
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode(
+              _fakeCallSettingsChosenBody(
+                event: ObjectId.of(utf8.encode(seed)).hex,
+              ),
+            ),
+          ),
+        ),
+      );
+      final choiceEntryId = EntryId.parse(choice.id.hex)!;
+
+      // A fabricated echo of the decision [choice] would get, naming
+      // [choiceEntryId]: not what this run's own judging actually writes
+      // (this test never inspects that), but exactly the shape
+      // judgedChoices rebuilds from — a prior run's own decision, already
+      // in the backlog, read back before the duplicate [choice] below.
+      final echoAllowed = _fakeEntry(
+        AirlockAllowedCallSettingsChoice.kind,
+        null,
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({
+              'trajectory': trajectoryId.hex,
+              'choice': choiceEntryId.hex,
+              'chooser': _callSettingsChooser,
+              'person': _callSettingsPerson,
+              'row': 'nick-may-choose',
+              'rules': fakeEntryId(utf8.encode('fake rules version')).hex,
+              'settings': {
+                'signIn': 'nick-claude-team',
+                'model': 'claude-opus-5-5',
+              },
+              'effortChosen': 'medium',
+            }),
+          ),
+        ),
+      );
+
+      final entryIndex = EntryIndex();
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+        LogbookClient(harness.socketPath),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
+        entryOn: entryIndex.entryOn,
+      );
+
+      final sayLines = <String>[];
+      unawaited(
+        runAirlockService(
+          // [choice] judged for real once, writing its own real allowed
+          // entry; [echoAllowed] then rebuilds judgedChoices with
+          // [choiceEntryId] in it (exactly as reading a prior run's own
+          // decision off the backlog would); [choice] arriving again
+          // after that must be skipped, not re-judged.
+          subscribe: () => Stream.fromIterable([
+            rulesVersion,
+            admitted,
+            assigned,
+            choice,
+            echoAllowed,
+            choice,
+            const CaughtUp(null),
+          ]),
+          airlock: airlock,
+          driversFor: (_) =>
+              const (files: null, programs: null, web: null, model: null),
+          proposalsEnabled: true,
+          entryIndex: entryIndex,
+          writeRejection: airlock.writeRejection,
+          writeLogbookEntry: airlock.writeLogbookEntry,
+          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+          say: sayLines.add,
+        ),
+      );
+
+      await _awaitValue(() {
+        final entries = _entriesOfKind(
+          harness.journalDir,
+          AirlockAllowedCallSettingsChoice.kind,
+        );
+        return entries.isEmpty ? null : entries.single;
+      });
+      // A moment for a buggy re-judge to land before asserting there
+      // wasn't one.
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(
+        _entriesOfKind(
+          harness.journalDir,
+          AirlockAllowedCallSettingsChoice.kind,
+        ),
+        hasLength(1),
+        reason:
+            'this run only ever judged the choice for real once; the '
+            'second delivery, after judgedChoices was rebuilt, must not '
+            'have written a second decision',
+      );
+      expect(
+        sayLines,
+        anyElement(contains('already judged, skipping')),
+        reason:
+            'the second delivery of the same choice entry, after '
+            'judgedChoices already named it, must hit the dedup branch '
+            'and log it — not merely fail to write a second entry because '
+            'the write happens to be content-addressed',
+      );
+    },
+  );
 }
