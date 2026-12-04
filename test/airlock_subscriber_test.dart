@@ -1924,7 +1924,7 @@ void main() {
     'a call-settings-chosen entry a MayChooseCallSettings row covers is '
     'allowed: written as an airlock-allowed-call-settings-choice entry '
     'naming the row/person/rules/settings, and onCallSettingsChosen '
-    'fires with the trajectory and the same decision (task 128)',
+    'fires with the trajectory and the same decision',
     () async {
       final writer = LogbookWriter(harness.socketPath);
       const seed = 'cs-allowed-event';

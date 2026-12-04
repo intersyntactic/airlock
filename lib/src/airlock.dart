@@ -748,7 +748,7 @@ Future<void> runAirlockService({
     openRunOf.remove(suit);
   }
 
-  // Call-settings judging (task 128): the trajectory a relayed event's
+  // Call-settings judging: the trajectory a relayed event's
   // own admission named it onto — the choice names only the event, never
   // the trajectory itself (is_docking_station_api's own design) — and
   // each trajectory's own conversation address, duplicated from what
