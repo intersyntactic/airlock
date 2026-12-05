@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.2
+
+Moves to `is_logbook_client` ^0.9.0 and `is_logbook_format` ^0.2.3,
+for infra's logbook 0.8.x window (client 0.9.0, format 0.2.3, is_relay
+0.14.2, teams_module 0.0.31, web_address 0.1.4, ds-api 0.18.1, shapes
+0.7.0, checked_json 0.5.0). Both moves are additive on the airlock's
+side: client 0.9.0 restructures `WriteRefused` behind the same `why`
+string getter airlock already reads; format 0.2.3 adds new `Kind`
+constants and types for the unrelated dispatch-through-logbook work,
+none of which airlock reads yet. `bin/subscribed_kinds.dart`'s output
+is unchanged.
+
 ## 0.11.1
 
 Relocks `is_web_address_vocabulary` to 0.1.4, matching every other
