@@ -24,6 +24,7 @@ dependencies:
   is_sign_in_vocabulary: ^0.1.2
   is_web_address_vocabulary: ^0.1.4
   is_unix_socket_user_check: ^0.2.1
+  is_driver_release_check: ^0.3.1
   is_outcome_vocabulary: ^0.1.0
   is_relative_path_vocabulary: ^0.1.0
   is_file_request_vocabulary: ^0.1.0
