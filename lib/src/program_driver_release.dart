@@ -26,12 +26,37 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:is_airlock_api/is_airlock_api.dart' show Suit;
 import 'package:is_driver_release_check/is_driver_release_check.dart';
 
 import 'driver_release.dart';
+
+/// Which of a suit's two program-driver units a [MainPidOf] read is about.
+enum ProgramDriverUnitKind { contained, open }
+
+/// One suit's `program-contained@<suit>` or `program-open@<suit>` systemd
+/// unit, built only from a [Suit] — never from an arbitrary string, so a
+/// caller can't ask about a unit that was never resolved as a real suit.
+/// [serviceName] turns it into the literal systemd unit name, and that
+/// happens only at the subprocess boundary ([systemctlMainPid]).
+final class ProgramDriverUnit {
+  const ProgramDriverUnit(this.suit, this.kind);
+
+  final Suit suit;
+  final ProgramDriverUnitKind kind;
+
+  String get serviceName => switch (kind) {
+    ProgramDriverUnitKind.contained =>
+      'program-contained@${suit.name}.service',
+    ProgramDriverUnitKind.open => 'program-open@${suit.name}.service',
+  };
+
+  @override
+  String toString() => serviceName;
+}
 
 /// What asking `systemctl` for a unit's `MainPID` found.
 sealed class SystemdUnitMainPid {
@@ -51,9 +76,13 @@ final class MainPidInactive extends SystemdUnitMainPid {
 }
 
 /// The read itself failed, for [reason]: `systemctl` missing or timed out,
-/// a non-zero exit, or output that doesn't parse as a pid. Distinct from
-/// [MainPidInactive] on purpose: a check that couldn't run must never be
-/// read as "nothing is running there".
+/// a non-zero exit, or output that doesn't parse as a pid (which also
+/// covers a unit systemd has never heard of at all: `--value` answers
+/// with empty stdout, exit 0, for a name it doesn't recognise — that
+/// parses as unreadable, not as the inactive-with-MainPID=0 shape a known,
+/// stopped unit answers with). Distinct from [MainPidInactive] on purpose:
+/// a check that couldn't run must never be read as "nothing is running
+/// there".
 final class MainPidUnreadable extends SystemdUnitMainPid {
   const MainPidUnreadable(this.reason);
   final String reason;
@@ -82,31 +111,45 @@ SystemdUnitMainPid parseSystemctlMainPid(int exitCode, Object? stdout) {
 /// `systemctl` call for as long as that call takes, with no bound if
 /// systemd or the system bus is slow. [timeout] bounds it; a `systemctl`
 /// call that outlasts it is [MainPidUnreadable], the same as any other
-/// failed read.
-typedef MainPidOf = Future<SystemdUnitMainPid> Function(String unit);
+/// failed read, and the process is killed and reaped rather than left
+/// running: a timeout under a wedged system bus is exactly the condition
+/// in which this runs often, and a leaked `systemctl` per connection would
+/// compound.
+typedef MainPidOf = Future<SystemdUnitMainPid> Function(ProgramDriverUnit unit);
 
 Future<SystemdUnitMainPid> systemctlMainPid(
-  String unit, {
+  ProgramDriverUnit unit, {
   Duration timeout = const Duration(seconds: 5),
 }) async {
-  final ProcessResult result;
+  final Process process;
   try {
-    result = await Process.run('/usr/bin/systemctl', [
+    process = await Process.start('/usr/bin/systemctl', [
       'show',
       '-p',
       'MainPID',
       '--value',
-      unit,
-    ]).timeout(timeout);
+      unit.serviceName,
+    ]);
   } on ProcessException catch (e) {
     // No /usr/bin/systemctl at all (off Linux, or a misconfigured box):
     // failing this read closed, the same as any other unreadable MainPID,
     // rather than letting the exception crash the whole connection check.
     return MainPidUnreadable('systemctl unavailable: ${e.message}');
+  }
+  Future<(String, int)> waitForIt() async {
+    final out = await process.stdout.transform(utf8.decoder).join();
+    final exitCode = await process.exitCode;
+    return (out, exitCode);
+  }
+
+  try {
+    final (out, exitCode) = await waitForIt().timeout(timeout);
+    return parseSystemctlMainPid(exitCode, out);
   } on TimeoutException {
+    process.kill(ProcessSignal.sigkill);
+    await process.exitCode; // reap it, so it doesn't outlive this call
     return MainPidUnreadable('systemctl timed out after $timeout');
   }
-  return parseSystemctlMainPid(result.exitCode, result.stdout);
 }
 
 /// Builds a [CheckDriver] that refuses a program driver connection unless
@@ -127,9 +170,8 @@ CheckDriver checkProgramDriverIsRunner({
   MainPidOf mainPidOf = systemctlMainPid,
   void Function(String detail)? onConfirmed,
 }) {
-  final suitName = suit.name;
-  final containedUnit = 'program-contained@$suitName.service';
-  final openUnit = 'program-open@$suitName.service';
+  final containedUnit = ProgramDriverUnit(suit, ProgramDriverUnitKind.contained);
+  final openUnit = ProgramDriverUnit(suit, ProgramDriverUnitKind.open);
   return (Socket driver) async {
     final int peerPid;
     switch (Pidfd.ofSocket(driver)) {
@@ -157,7 +199,7 @@ CheckDriver checkProgramDriverIsRunner({
     final contained = await mainPidOf(containedUnit);
     final open = await mainPidOf(openUnit);
     final refusal = verdictOnRunner(
-      suitName: suitName,
+      suit: suit,
       peerPid: peerPid,
       contained: contained,
       open: open,
@@ -170,8 +212,8 @@ CheckDriver checkProgramDriverIsRunner({
   };
 }
 
-/// The refusal for [peerPid] against [suitName]'s own `MainPID` reads, or
-/// null to allow — the decision [checkProgramDriverIsRunner] makes once it
+/// The refusal for [peerPid] against [suit]'s own `MainPID` reads, or null
+/// to allow — the decision [checkProgramDriverIsRunner] makes once it
 /// already has the kernel-confirmed peer pid, pulled out on its own so it
 /// can be tested without a real pidfd or a real `systemctl`.
 ///
@@ -180,11 +222,12 @@ CheckDriver checkProgramDriverIsRunner({
 /// so accepting on the strength of the OTHER unit's state alone would miss
 /// a genuine both-active case whenever one read merely failed.
 String? verdictOnRunner({
-  required String suitName,
+  required Suit suit,
   required int peerPid,
   required SystemdUnitMainPid contained,
   required SystemdUnitMainPid open,
 }) {
+  final suitName = suit.name;
   if (contained case MainPidUnreadable(reason: final reason)) {
     return 'suit $suitName\'s program-contained unit could not be read '
         '($reason) — refusing rather than risk it being active and '

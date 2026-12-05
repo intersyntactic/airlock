@@ -30,13 +30,19 @@ void main() {
     test('non-string stdout is Unreadable', () {
       expect(parseSystemctlMainPid(0, null), isA<MainPidUnreadable>());
     });
+
+    test('empty stdout (a unit systemd has never heard of) is Unreadable, '
+        'not Inactive — a known, stopped unit prints "0", not nothing', () {
+      expect(parseSystemctlMainPid(0, ''), isA<MainPidUnreadable>());
+      expect(parseSystemctlMainPid(0, '\n'), isA<MainPidUnreadable>());
+    });
   });
 
   group('verdictOnRunner', () {
     test('allows a peer pid matching the contained unit\'s MainPID', () {
       expect(
         verdictOnRunner(
-          suitName: 'suit-1',
+          suit: _suit('suit-1'),
           peerPid: 4242,
           contained: const MainPidRunning(4242),
           open: const MainPidInactive(),
@@ -48,7 +54,7 @@ void main() {
     test('allows a peer pid matching the open unit\'s MainPID', () {
       expect(
         verdictOnRunner(
-          suitName: 'suit-1',
+          suit: _suit('suit-1'),
           peerPid: 4242,
           contained: const MainPidInactive(),
           open: const MainPidRunning(4242),
@@ -60,7 +66,7 @@ void main() {
     test('refuses a peer pid that does not match the confirmed runner '
         '(a possible socket takeover)', () {
       final why = verdictOnRunner(
-        suitName: 'suit-1',
+        suit: _suit('suit-1'),
         peerPid: 9999,
         contained: const MainPidRunning(4242),
         open: const MainPidInactive(),
@@ -74,7 +80,7 @@ void main() {
     test('refuses clearly when no program driver unit is active, never as '
         'a generic mismatch', () {
       final why = verdictOnRunner(
-        suitName: 'suit-1',
+        suit: _suit('suit-1'),
         peerPid: 4242,
         contained: const MainPidInactive(),
         open: const MainPidInactive(),
@@ -85,7 +91,7 @@ void main() {
 
     test('refuses rather than guess when both units are active at once', () {
       final why = verdictOnRunner(
-        suitName: 'suit-1',
+        suit: _suit('suit-1'),
         peerPid: 4242,
         contained: const MainPidRunning(4242),
         open: const MainPidRunning(5555),
@@ -97,7 +103,7 @@ void main() {
     test('refuses when the contained read is unreadable, even though the '
         'open read matches — an unreadable unit might also be active', () {
       final why = verdictOnRunner(
-        suitName: 'suit-1',
+        suit: _suit('suit-1'),
         peerPid: 4242,
         contained: const MainPidUnreadable('timed out'),
         open: const MainPidRunning(4242),
@@ -109,7 +115,7 @@ void main() {
     test('refuses when the open read is unreadable, even though the '
         'contained read matches', () {
       final why = verdictOnRunner(
-        suitName: 'suit-1',
+        suit: _suit('suit-1'),
         peerPid: 4242,
         contained: const MainPidRunning(4242),
         open: const MainPidUnreadable('systemctl exited 1'),
@@ -120,7 +126,7 @@ void main() {
 
     test('refuses when both reads are unreadable', () {
       final why = verdictOnRunner(
-        suitName: 'suit-1',
+        suit: _suit('suit-1'),
         peerPid: 4242,
         contained: const MainPidUnreadable('timed out'),
         open: const MainPidUnreadable('timed out'),
@@ -130,27 +136,40 @@ void main() {
     });
   });
 
-  group('systemctlMainPid', () {
-    test('Unreadable for a unit that cannot possibly exist, not Inactive, '
-        'on a machine with no systemctl at all', () async {
-      final result = await systemctlMainPid(
-        'no-such-unit-program-driver-release-test.service',
+  group('ProgramDriverUnit', () {
+    test('builds the literal systemd unit name from the suit and kind', () {
+      expect(
+        ProgramDriverUnit(_suit('suit-3'), ProgramDriverUnitKind.contained)
+            .serviceName,
+        'program-contained@suit-3.service',
       );
-      // On Linux this would read a real inactive unit's MainPID=0 (Inactive);
-      // off Linux, or anywhere /usr/bin/systemctl doesn't exist, the process
-      // launch itself fails — Unreadable, not a silent Inactive.
-      if (!Platform.isLinux) {
-        expect(result, isA<MainPidUnreadable>());
-      }
+      expect(
+        ProgramDriverUnit(_suit('suit-3'), ProgramDriverUnitKind.open)
+            .serviceName,
+        'program-open@suit-3.service',
+      );
+    });
+  });
+
+  group('systemctlMainPid', () {
+    test('Unreadable for a unit systemd has never heard of, never '
+        'Inactive — this holds everywhere, not only off Linux: a '
+        'nonexistent unit\'s --value prints nothing, which an actual '
+        'stopped unit never does (it prints "0")', () async {
+      final result = await systemctlMainPid(
+        ProgramDriverUnit(_suit('suit-999999'), ProgramDriverUnitKind.contained),
+      );
+      expect(result, isA<MainPidUnreadable>());
     });
 
     test('Unreadable, not a thrown exception, when the call outlasts the '
-        'timeout', () async {
+        'timeout, and the process is reaped rather than left running', () async {
       // A real systemctl call completes in milliseconds; a zero timeout
       // cannot be met, so this exercises the timeout path on any platform
-      // without needing systemctl to exist at all.
+      // without needing systemctl to exist at all (off Linux, the launch
+      // itself fails first instead, which is also Unreadable).
       final result = await systemctlMainPid(
-        'irrelevant.service',
+        ProgramDriverUnit(_suit('suit-1'), ProgramDriverUnitKind.contained),
         timeout: Duration.zero,
       );
       expect(result, isA<MainPidUnreadable>());
@@ -281,9 +300,10 @@ void main() {
         // what this test means to exercise.
         final acceptingCheck = checkProgramDriverIsRunner(
           suit: _suit('suit-1'),
-          mainPidOf: (unit) async => unit.contains('program-contained')
-              ? MainPidRunning(myPid)
-              : const MainPidInactive(),
+          mainPidOf: (unit) async =>
+              unit.kind == ProgramDriverUnitKind.contained
+                  ? MainPidRunning(myPid)
+                  : const MainPidInactive(),
           onConfirmed: (detail) => confirmed = detail,
         );
         expect(await acceptingCheck(client), isNull);
@@ -294,7 +314,7 @@ void main() {
         // accepted the same way.
         final acceptingViaOpen = checkProgramDriverIsRunner(
           suit: _suit('suit-1'),
-          mainPidOf: (unit) async => unit.contains('program-open')
+          mainPidOf: (unit) async => unit.kind == ProgramDriverUnitKind.open
               ? MainPidRunning(myPid)
               : const MainPidInactive(),
         );
@@ -302,9 +322,10 @@ void main() {
 
         final refusingCheck = checkProgramDriverIsRunner(
           suit: _suit('suit-1'),
-          mainPidOf: (unit) async => unit.contains('program-contained')
-              ? MainPidRunning(myPid + 1)
-              : const MainPidInactive(),
+          mainPidOf: (unit) async =>
+              unit.kind == ProgramDriverUnitKind.contained
+                  ? MainPidRunning(myPid + 1)
+                  : const MainPidInactive(),
         );
         final why = await refusingCheck(client);
         expect(why, isNotNull);
