@@ -93,7 +93,7 @@ void main() {
   });
 
   group('driverReleaseOf off Linux (this test machine)', () {
-    test('is null', () async {
+    test('is Unsupported, never a release', () async {
       final directory = await Directory.systemTemp.createTemp(
         'driver_release_test',
       );
@@ -112,7 +112,7 @@ void main() {
         markTestSkipped('driverReleaseOf reads a real release on Linux');
         return;
       }
-      expect(await driverReleaseOf(client), isNull);
+      expect(driverReleaseOf(client), isA<Unsupported>());
     });
   });
 }

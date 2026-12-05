@@ -20,7 +20,15 @@ import 'package:is_driver_release_check/is_driver_release_check.dart';
 import 'package:is_unix_socket_user_check/is_unix_socket_user_check.dart';
 
 export 'package:is_driver_release_check/is_driver_release_check.dart'
-    show DriverRelease, driverReleaseOf;
+    show
+        DriverRelease,
+        DriverReleaseRead,
+        NotAReleaseSlice,
+        PeerGone,
+        PeerUnobservable,
+        ReleaseRead,
+        Unsupported,
+        driverReleaseOf;
 // [UserId] is part of [checkDriverRelease]'s own signature, so a caller
 // building one needs it without a second direct dependency on this
 // package.
@@ -74,13 +82,23 @@ CheckDriver checkDriverRelease({
         return 'not connected as the driver\'s own user $expectedUser: $refused';
     }
     if (expected == null) return null;
-    final release = await driverReleaseOf(driver);
-    if (release == null) {
-      return 'no readable release identity, and $expected was expected';
+    switch (driverReleaseOf(driver)) {
+      case ReleaseRead(release: final release):
+        return expected.matches(release)
+            ? null
+            : 'release $release does not match expected $expected';
+      case Unsupported():
+        return 'no readable release identity (unsupported on this '
+            'machine), and $expected was expected';
+      case PeerGone():
+        return 'no readable release identity (the peer is already gone), '
+            'and $expected was expected';
+      case PeerUnobservable():
+        return 'no readable release identity (the peer could not be '
+            'observed), and $expected was expected';
+      case NotAReleaseSlice():
+        return 'no readable release identity (not a per-release slice), '
+            'and $expected was expected';
     }
-    if (!expected.matches(release)) {
-      return 'release $release does not match expected $expected';
-    }
-    return null;
   };
 }

@@ -189,18 +189,18 @@ packages:
     dependency: "direct main"
     description:
       name: is_docking_station_api
-      sha256: "7e7aa0e5c2e483d2b4caa97ba90fbbf81ff4ebba49b9bafa77ab05f831c342ff"
+      sha256: "5c7719b919ad42f133d20fc27403ec732c38868b20c0975aba5c6a569ba954de"
       url: "https://pub.dev"
     source: hosted
-    version: "0.18.0"
+    version: "0.18.1"
   is_driver_release_check:
     dependency: "direct main"
     description:
       name: is_driver_release_check
-      sha256: "060708e0bbad9025a38d223096b0e0684d4fe4594a07877ee55aef51d93b78bb"
+      sha256: "41e830ce90449bcd2b5e117098a93b92e325fb5c9a4e864ac56ef3f93adb8e87"
       url: "https://pub.dev"
     source: hosted
-    version: "0.1.0"
+    version: "0.3.1"
   is_file_request_vocabulary:
     dependency: "direct main"
     description:
@@ -221,26 +221,26 @@ packages:
     dependency: "direct dev"
     description:
       name: is_logbook
-      sha256: "3acf9a3bdee7d0983fd21fc17ece6abd4db483416e97541095e66db16ddf898a"
+      sha256: "2b5268740103e4530a825e5723ddaa605e85d7fc3ff06fe40d2c0431d490c22c"
       url: "https://pub.dev"
     source: hosted
-    version: "0.5.2"
+    version: "0.7.2"
   is_logbook_client:
     dependency: "direct main"
     description:
       name: is_logbook_client
-      sha256: "3ac4c34bb4e142cf1bf2ed393c812fc856d26b6af539997efceee9578b0cc606"
+      sha256: d8af2b3e72d77118bad9cc86bede1c63a24de23e78715d50c8fb5ed37baabb43
       url: "https://pub.dev"
     source: hosted
-    version: "0.6.0"
+    version: "0.8.0"
   is_logbook_format:
     dependency: "direct main"
     description:
       name: is_logbook_format
-      sha256: "5ec58c64f526653f1447d3cde7266d2d0b5d083fccaf0362f0de8effab611747"
+      sha256: "9b700d5bfb296d566240da184c705a01f6c8e1cf36ffad0a131dfd035bdd6165"
       url: "https://pub.dev"
     source: hosted
-    version: "0.1.0"
+    version: "0.2.3"
   is_model_vocabulary:
     dependency: "direct main"
     description:
@@ -277,10 +277,10 @@ packages:
     dependency: transitive
     description:
       name: is_relay
-      sha256: e68898a5518d9166a4f7f3565656465142fd28d10789673c858ec01ee8371950
+      sha256: "47fcc8b08d5f659b7617f5524cfe8c28c4bcf251ddaa3c5a622cc48d3ce86718"
       url: "https://pub.dev"
     source: hosted
-    version: "0.14.0"
+    version: "0.14.1"
   is_shapes:
     dependency: "direct dev"
     description:
