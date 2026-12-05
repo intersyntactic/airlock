@@ -295,4 +295,44 @@ void main() {
       );
     },
   );
+
+  test(
+    'the logbook subscription ending cleanly ends the service, even with '
+    'no drain signal (relay-4b\'s review: StreamGroup.merge never ends '
+    'while drainOn\'s default is still open, leaving the service reading '
+    'nothing forever instead of exiting for systemd to restart)',
+    () async {
+      final entryIndex = EntryIndex();
+      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
+        LogbookClient(harness.socketPath),
+        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
+        entryOn: entryIndex.entryOn,
+      );
+      // Never fires: proves the service doesn't need a drain signal to
+      // notice its subscription has ended.
+      final neverDrains = StreamController<void>();
+      addTearDown(neverDrains.close);
+
+      final serviceDone = runAirlockService(
+        subscribe: () => Stream<Subscribed>.empty(),
+        airlock: airlock,
+        driversFor: (_) =>
+            const (files: null, programs: null, web: null, model: null),
+        proposalsEnabled: true,
+        entryIndex: entryIndex,
+        writeRejection: airlock.writeRejection,
+        writeLogbookEntry: airlock.writeLogbookEntry,
+        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+        say: (_) {},
+        drainOn: neverDrains.stream,
+      );
+
+      await serviceDone.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () => fail(
+          'runAirlockService did not exit once its subscription ended',
+        ),
+      );
+    },
+  );
 }

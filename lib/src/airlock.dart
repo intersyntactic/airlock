@@ -359,6 +359,31 @@ final class _Drain {
   const _Drain();
 }
 
+/// [a] and [b], interleaved as each fires — but, unlike [StreamGroup.merge],
+/// ending as soon as either one does, the same as a bare `await for` over
+/// [a] alone would. [runAirlockService] relies on this: [a] (the logbook
+/// subscription) ending cleanly must end the merged stream too, so the
+/// process exits and systemd restarts it, rather than being left open and
+/// reading nothing forever.
+Stream<T> _mergeUntilFirstEnds<T>(Stream<T> a, Stream<T> b) {
+  final out = StreamController<T>();
+  late final StreamSubscription<T> subA;
+  late final StreamSubscription<T> subB;
+  void stop() {
+    subA.cancel();
+    subB.cancel();
+    unawaited(out.close());
+  }
+
+  subA = a.listen(out.add, onError: out.addError, onDone: stop);
+  subB = b.listen(out.add, onError: out.addError, onDone: stop);
+  out.onCancel = () {
+    subA.cancel();
+    subB.cancel();
+  };
+  return out.stream;
+}
+
 /// [ProcessSignal.sigterm.watch] itself, watched lazily on [listen] rather
 /// than eagerly here, so [runAirlockService]'s default for [drainOn] can
 /// be this type's own compile-time constant instead of a stream only
@@ -945,10 +970,15 @@ Future<void> runAirlockService({
   // signal here — arriving in the merged order, same as any other item —
   // is enough. [_Drain] breaks the loop once whatever was already
   // in-flight finishes; nothing after it is ever pulled or started.
-  final merged = StreamGroup.merge<Object>([
-    subscribe(),
-    drainOn.map((_) => const _Drain()),
-  ]);
+  //
+  // Not [StreamGroup.merge]: it ends only once every stream given to it
+  // ends, and [drainOn]'s default never does on its own — a clean end of
+  // [subscribe()] (the logbook service stopping) would then leave this
+  // loop open, reading nothing, with systemd seeing the process as still
+  // active instead of restarting it. [_mergeUntilFirstEnds] ends as soon
+  // as either does, the same as a bare `await for` over [subscribe()]
+  // alone did before [drainOn] was merged in.
+  final merged = _mergeUntilFirstEnds(subscribe(), drainOn.map((_) => const _Drain()));
 
   await for (final raw in merged) {
     if (raw is _Drain) {
