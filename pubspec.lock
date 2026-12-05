@@ -317,10 +317,10 @@ packages:
     dependency: "direct main"
     description:
       name: is_web_address_vocabulary
-      sha256: "687769160d8a67997d918200b6bbc51ff8419a81efa10bb1fe6960cafc6da63c"
+      sha256: "25860bcb4c934b1ca99aae66bdbc532b9dcfdabee805bb020caef44218b3774f"
       url: "https://pub.dev"
     source: hosted
-    version: "0.1.5"
+    version: "0.1.4"
   is_web_request_vocabulary:
     dependency: "direct main"
     description:

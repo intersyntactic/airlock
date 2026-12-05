@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.1
+
+Relocks `is_web_address_vocabulary` to 0.1.4, matching every other
+service in the logbook 0.8.0 window (docking_station 0.15.3, teams
+0.0.32, github_relay 0.16.1, loop_launcher 0.10.0) — 0.11.0 had picked
+up 0.1.5 incidentally from an unrelated `pub get`, which infra's
+window preflight refuses.
+
 ## 0.11.0
 
 Judges `call-settings-chosen` entries against the live rules version,
