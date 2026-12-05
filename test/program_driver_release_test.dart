@@ -152,14 +152,18 @@ void main() {
   });
 
   group('systemctlMainPid', () {
-    test('Unreadable for a unit systemd has never heard of, never '
-        'Inactive — this holds everywhere, not only off Linux: a '
-        'nonexistent unit\'s --value prints nothing, which an actual '
-        'stopped unit never does (it prints "0")', () async {
+    test('a unit systemd has never heard of: Inactive where systemctl '
+        'exists (real systemd prints MainPID=0 for an unknown unit, the '
+        'same as a known-but-stopped one — confirmed on syd), Unreadable '
+        'where it doesn\'t (this machine, off Linux)', () async {
       final result = await systemctlMainPid(
         ProgramDriverUnit(_suit('suit-999999'), ProgramDriverUnitKind.contained),
       );
-      expect(result, isA<MainPidUnreadable>());
+      if (Platform.isLinux) {
+        expect(result, isA<MainPidInactive>());
+      } else {
+        expect(result, isA<MainPidUnreadable>());
+      }
     });
 
     test('Unreadable, not a thrown exception, when the call outlasts the '

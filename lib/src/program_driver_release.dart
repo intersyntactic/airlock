@@ -70,19 +70,17 @@ final class MainPidRunning extends SystemdUnitMainPid {
 }
 
 /// The unit is inactive: `systemctl show` answers `MainPID=0`, with exit
-/// code 0 — not an error, a plain "nothing running".
+/// code 0 — not an error, a plain "nothing running". A unit systemd has
+/// never heard of at all answers the same way: `--value` prints `0`, exit
+/// 0, same as a known unit that's merely stopped.
 final class MainPidInactive extends SystemdUnitMainPid {
   const MainPidInactive();
 }
 
 /// The read itself failed, for [reason]: `systemctl` missing or timed out,
-/// a non-zero exit, or output that doesn't parse as a pid (which also
-/// covers a unit systemd has never heard of at all: `--value` answers
-/// with empty stdout, exit 0, for a name it doesn't recognise — that
-/// parses as unreadable, not as the inactive-with-MainPID=0 shape a known,
-/// stopped unit answers with). Distinct from [MainPidInactive] on purpose:
-/// a check that couldn't run must never be read as "nothing is running
-/// there".
+/// a non-zero exit, or output that doesn't parse as a pid at all.
+/// Distinct from [MainPidInactive] on purpose: a check that couldn't run
+/// must never be read as "nothing is running there".
 final class MainPidUnreadable extends SystemdUnitMainPid {
   const MainPidUnreadable(this.reason);
   final String reason;
