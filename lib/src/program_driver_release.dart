@@ -4,20 +4,16 @@
 ///
 /// The program driver's release check
 /// ([checkDriverRelease]'s `expected` parameter, in `driver_release.dart`)
-/// is a no-op in production: `AIRLOCK_PROGRAM_DRIVER_RELEASE` is set
-/// nowhere in infra, and couldn't be, since the runner's cgroup is
+/// is a no-op in production: the runner's cgroup is
 /// `program-contained@<suit>.service` or `program-open@<suit>.service`,
-/// not `intersyntactic-<unit>.service` — infra's per-release slice naming
-/// only covers one unit per suit's programs, not a shared one. So a
-/// connection to a suit's `driver.sock` is only ever checked for its OS
-/// user, which a started program run shares with its own driver. A
-/// program left running after its own request finished can delete
-/// `driver.sock`, listen there itself, and answer the airlock's next
-/// `Starts` for that trajectory — forging the outcome written for it.
-/// Confined to one trajectory (the unit stop that ends the program's run
-/// takes the squatter with it), but real (task 179, Nick's call 5 Dec,
-/// the same check `program_driver`#36 designs for after the
-/// dispatch-through-logbook cutover).
+/// not `intersyntactic-<unit>.service`, so there is no per-release slice
+/// name a release var could pin. So a connection to a suit's `driver.sock`
+/// is only ever checked for its OS user, which a started program run
+/// shares with its own driver. A program left running after its own
+/// request finished can delete `driver.sock`, listen there itself, and
+/// answer the airlock's next `Starts` for that trajectory — forging the
+/// outcome written for it. Confined to one trajectory (the unit stop that
+/// ends the program's run takes the squatter with it), but real.
 ///
 /// This closes it directly: the peer that answers on `driver.sock` must be
 /// the pid systemd itself names as whichever of `program-contained@<suit>`
@@ -29,52 +25,111 @@
 /// though both run as the suit's own user.
 library;
 
+import 'dart:async';
 import 'dart:io';
 
+import 'package:is_airlock_api/is_airlock_api.dart' show Suit;
 import 'package:is_driver_release_check/is_driver_release_check.dart';
 
 import 'driver_release.dart';
 
-/// [unit]'s own `MainPID`, by asking `systemctl` — by its absolute path,
-/// since a systemd-sandboxed unit's own `PATH` can't be relied on
-/// (infra-a5's own check on syd, 5 Dec). Null for anything unreadable,
-/// including an inactive unit's `MainPID=0` (printed with exit 0, not an
-/// error — infra-a5 confirmed `systemctl show` never fails for "no such
-/// process", it just answers zero).
-typedef MainPidOf = int? Function(String unit);
+/// What asking `systemctl` for a unit's `MainPID` found.
+sealed class SystemdUnitMainPid {
+  const SystemdUnitMainPid();
+}
 
-int? systemctlMainPid(String unit) {
+/// The unit is active, with [pid] as its `MainPID`.
+final class MainPidRunning extends SystemdUnitMainPid {
+  const MainPidRunning(this.pid);
+  final int pid;
+}
+
+/// The unit is inactive: `systemctl show` answers `MainPID=0`, with exit
+/// code 0 — not an error, a plain "nothing running".
+final class MainPidInactive extends SystemdUnitMainPid {
+  const MainPidInactive();
+}
+
+/// The read itself failed, for [reason]: `systemctl` missing or timed out,
+/// a non-zero exit, or output that doesn't parse as a pid. Distinct from
+/// [MainPidInactive] on purpose: a check that couldn't run must never be
+/// read as "nothing is running there".
+final class MainPidUnreadable extends SystemdUnitMainPid {
+  const MainPidUnreadable(this.reason);
+  final String reason;
+}
+
+/// Turns `systemctl show -p MainPID --value <unit>`'s exit code and stdout
+/// into a [SystemdUnitMainPid], with no process of its own — so the parse
+/// is testable without a real `systemctl`.
+SystemdUnitMainPid parseSystemctlMainPid(int exitCode, Object? stdout) {
+  if (exitCode != 0) {
+    return MainPidUnreadable('systemctl exited $exitCode');
+  }
+  final out = stdout is String ? stdout.trim() : null;
+  final pid = out == null ? null : int.tryParse(out);
+  if (pid == null) {
+    return MainPidUnreadable('unparseable MainPID output: ${out ?? stdout}');
+  }
+  return pid <= 0 ? const MainPidInactive() : MainPidRunning(pid);
+}
+
+/// [unit]'s own `MainPID`, by asking `systemctl` — by its absolute path,
+/// since a systemd-sandboxed unit's own `PATH` can't be relied on. Runs
+/// asynchronously: this runs on every program-driver connection, and a
+/// blocking subprocess spawn here would block the whole airlock service's
+/// isolate — every other suit's connection, trajectory and timer — on one
+/// `systemctl` call for as long as that call takes, with no bound if
+/// systemd or the system bus is slow. [timeout] bounds it; a `systemctl`
+/// call that outlasts it is [MainPidUnreadable], the same as any other
+/// failed read.
+typedef MainPidOf = Future<SystemdUnitMainPid> Function(String unit);
+
+Future<SystemdUnitMainPid> systemctlMainPid(
+  String unit, {
+  Duration timeout = const Duration(seconds: 5),
+}) async {
   final ProcessResult result;
   try {
-    result = Process.runSync('/usr/bin/systemctl', [
+    result = await Process.run('/usr/bin/systemctl', [
       'show',
       '-p',
       'MainPID',
       '--value',
       unit,
-    ]);
-  } on ProcessException {
+    ]).timeout(timeout);
+  } on ProcessException catch (e) {
     // No /usr/bin/systemctl at all (off Linux, or a misconfigured box):
     // failing this read closed, the same as any other unreadable MainPID,
     // rather than letting the exception crash the whole connection check.
-    return null;
+    return MainPidUnreadable('systemctl unavailable: ${e.message}');
+  } on TimeoutException {
+    return MainPidUnreadable('systemctl timed out after $timeout');
   }
-  if (result.exitCode != 0) return null;
-  final out = result.stdout;
-  final pid = out is String ? int.tryParse(out.trim()) : null;
-  return (pid == null || pid <= 0) ? null : pid;
+  return parseSystemctlMainPid(result.exitCode, result.stdout);
 }
 
 /// Builds a [CheckDriver] that refuses a program driver connection unless
-/// the peer process is confirmed as [suitName]'s own runner — the
-/// `MainPID` of whichever of `program-contained@<suitName>` /
-/// `program-open@<suitName>` systemd reports active, never both at once.
-/// Meant to run after [checkDriverRelease] (which keeps the user check),
-/// not instead of it: see [chainedCheckDriver].
+/// the peer process is confirmed as [suit]'s own runner — the `MainPID` of
+/// whichever of `program-contained@<suit>` / `program-open@<suit>` systemd
+/// reports active, never both at once. Meant to run after
+/// [checkDriverRelease] (which keeps the user check), not instead of it:
+/// see [chainedCheckDriver]. Takes the whole [Suit], not its name alone, so
+/// a caller can't pass an arbitrary string that was never resolved as a
+/// real suit.
+///
+/// [onConfirmed], when given, is called once on an allowed connection with
+/// which unit and pid were matched — the detail the generic per-connection
+/// log line can't carry, since a refusal is the only thing [CheckDriver]
+/// itself can report.
 CheckDriver checkProgramDriverIsRunner({
-  required String suitName,
+  required Suit suit,
   MainPidOf mainPidOf = systemctlMainPid,
+  void Function(String detail)? onConfirmed,
 }) {
+  final suitName = suit.name;
+  final containedUnit = 'program-contained@$suitName.service';
+  final openUnit = 'program-open@$suitName.service';
   return (Socket driver) async {
     final int peerPid;
     switch (Pidfd.ofSocket(driver)) {
@@ -99,14 +154,19 @@ CheckDriver checkProgramDriverIsRunner({
           pidfd.close();
         }
     }
-    final contained = mainPidOf('program-contained@$suitName.service');
-    final open = mainPidOf('program-open@$suitName.service');
-    return verdictOnRunner(
+    final contained = await mainPidOf(containedUnit);
+    final open = await mainPidOf(openUnit);
+    final refusal = verdictOnRunner(
       suitName: suitName,
       peerPid: peerPid,
-      containedMainPid: contained,
-      openMainPid: open,
+      contained: contained,
+      open: open,
     );
+    if (refusal == null) {
+      final matchedUnit = contained is MainPidRunning ? containedUnit : openUnit;
+      onConfirmed?.call('runner pid $peerPid = MainPID of $matchedUnit');
+    }
+    return refusal;
   };
 }
 
@@ -114,26 +174,46 @@ CheckDriver checkProgramDriverIsRunner({
 /// null to allow — the decision [checkProgramDriverIsRunner] makes once it
 /// already has the kernel-confirmed peer pid, pulled out on its own so it
 /// can be tested without a real pidfd or a real `systemctl`.
+///
+/// Either read being [MainPidUnreadable] refuses outright, before looking
+/// at the other: a unit whose state couldn't be read might also be active,
+/// so accepting on the strength of the OTHER unit's state alone would miss
+/// a genuine both-active case whenever one read merely failed.
 String? verdictOnRunner({
   required String suitName,
   required int peerPid,
-  required int? containedMainPid,
-  required int? openMainPid,
-}) => switch ((containedMainPid, openMainPid)) {
-  (int(), int()) =>
-    'suit $suitName has both program-contained and program-open active '
-        'at once; refusing rather than guessing which one owns '
-        'driver.sock',
-  (null, null) =>
-    'suit $suitName has no program driver unit active right now (MainPID '
-        'unreadable or 0) — no driver to confirm against',
-  (final int? contained, final int? open) =>
-    peerPid == (contained ?? open)
-        ? null
-        : 'connection from pid $peerPid does not match suit '
-              '$suitName\'s confirmed runner (pid ${contained ?? open}) '
-              '— refusing a possible socket takeover',
-};
+  required SystemdUnitMainPid contained,
+  required SystemdUnitMainPid open,
+}) {
+  if (contained case MainPidUnreadable(reason: final reason)) {
+    return 'suit $suitName\'s program-contained unit could not be read '
+        '($reason) — refusing rather than risk it being active and '
+        'unaccounted for';
+  }
+  if (open case MainPidUnreadable(reason: final reason)) {
+    return 'suit $suitName\'s program-open unit could not be read '
+        '($reason) — refusing rather than risk it being active and '
+        'unaccounted for';
+  }
+  return switch ((contained, open)) {
+    (MainPidRunning(), MainPidRunning()) =>
+      'suit $suitName has both program-contained and program-open active '
+          'at once; refusing rather than guessing which one owns '
+          'driver.sock',
+    (MainPidInactive(), MainPidInactive()) =>
+      'suit $suitName has no program driver unit active right now — no '
+          'driver to confirm against',
+    (MainPidRunning(pid: final runnerPid), MainPidInactive()) ||
+    (MainPidInactive(), MainPidRunning(pid: final runnerPid)) =>
+      peerPid == runnerPid
+          ? null
+          : 'connection from pid $peerPid does not match suit '
+                '$suitName\'s confirmed runner (pid $runnerPid) — '
+                'refusing a possible socket takeover',
+    (MainPidUnreadable(), _) || (_, MainPidUnreadable()) =>
+      throw StateError('unreachable: handled above'),
+  };
+}
 
 /// Runs [checks] in order, returning the first refusal, or null once every
 /// one has passed. [checkProgramDriverIsRunner] is meant to chain after

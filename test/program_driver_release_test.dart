@@ -3,15 +3,43 @@ import 'dart:io';
 import 'package:is_airlock/is_airlock.dart';
 import 'package:test/test.dart';
 
+Suit _suit(String name) => Suit.parse(name)!;
+
 void main() {
+  group('parseSystemctlMainPid', () {
+    test('a positive MainPID is Running', () {
+      expect(parseSystemctlMainPid(0, '4242\n'), isA<MainPidRunning>());
+      expect(
+        (parseSystemctlMainPid(0, '4242\n') as MainPidRunning).pid,
+        4242,
+      );
+    });
+
+    test('MainPID=0 with exit 0 is Inactive, not Unreadable', () {
+      expect(parseSystemctlMainPid(0, '0\n'), isA<MainPidInactive>());
+    });
+
+    test('a non-zero exit is Unreadable', () {
+      expect(parseSystemctlMainPid(1, ''), isA<MainPidUnreadable>());
+    });
+
+    test('unparseable stdout is Unreadable', () {
+      expect(parseSystemctlMainPid(0, 'not-a-pid'), isA<MainPidUnreadable>());
+    });
+
+    test('non-string stdout is Unreadable', () {
+      expect(parseSystemctlMainPid(0, null), isA<MainPidUnreadable>());
+    });
+  });
+
   group('verdictOnRunner', () {
     test('allows a peer pid matching the contained unit\'s MainPID', () {
       expect(
         verdictOnRunner(
           suitName: 'suit-1',
           peerPid: 4242,
-          containedMainPid: 4242,
-          openMainPid: null,
+          contained: const MainPidRunning(4242),
+          open: const MainPidInactive(),
         ),
         isNull,
       );
@@ -22,8 +50,8 @@ void main() {
         verdictOnRunner(
           suitName: 'suit-1',
           peerPid: 4242,
-          containedMainPid: null,
-          openMainPid: 4242,
+          contained: const MainPidInactive(),
+          open: const MainPidRunning(4242),
         ),
         isNull,
       );
@@ -34,8 +62,8 @@ void main() {
       final why = verdictOnRunner(
         suitName: 'suit-1',
         peerPid: 9999,
-        containedMainPid: 4242,
-        openMainPid: null,
+        contained: const MainPidRunning(4242),
+        open: const MainPidInactive(),
       );
       expect(why, isNotNull);
       expect(why, contains('does not match'));
@@ -43,13 +71,13 @@ void main() {
       expect(why, contains('4242'));
     });
 
-    test('refuses clearly when no program driver unit is active '
-        '(MainPID unreadable or 0), never as a generic mismatch', () {
+    test('refuses clearly when no program driver unit is active, never as '
+        'a generic mismatch', () {
       final why = verdictOnRunner(
         suitName: 'suit-1',
         peerPid: 4242,
-        containedMainPid: null,
-        openMainPid: null,
+        contained: const MainPidInactive(),
+        open: const MainPidInactive(),
       );
       expect(why, isNotNull);
       expect(why, contains('no program driver unit active'));
@@ -59,20 +87,73 @@ void main() {
       final why = verdictOnRunner(
         suitName: 'suit-1',
         peerPid: 4242,
-        containedMainPid: 4242,
-        openMainPid: 5555,
+        contained: const MainPidRunning(4242),
+        open: const MainPidRunning(5555),
       );
       expect(why, isNotNull);
       expect(why, contains('both program-contained and program-open'));
     });
+
+    test('refuses when the contained read is unreadable, even though the '
+        'open read matches — an unreadable unit might also be active', () {
+      final why = verdictOnRunner(
+        suitName: 'suit-1',
+        peerPid: 4242,
+        contained: const MainPidUnreadable('timed out'),
+        open: const MainPidRunning(4242),
+      );
+      expect(why, isNotNull);
+      expect(why, contains('could not be read'));
+    });
+
+    test('refuses when the open read is unreadable, even though the '
+        'contained read matches', () {
+      final why = verdictOnRunner(
+        suitName: 'suit-1',
+        peerPid: 4242,
+        contained: const MainPidRunning(4242),
+        open: const MainPidUnreadable('systemctl exited 1'),
+      );
+      expect(why, isNotNull);
+      expect(why, contains('could not be read'));
+    });
+
+    test('refuses when both reads are unreadable', () {
+      final why = verdictOnRunner(
+        suitName: 'suit-1',
+        peerPid: 4242,
+        contained: const MainPidUnreadable('timed out'),
+        open: const MainPidUnreadable('timed out'),
+      );
+      expect(why, isNotNull);
+      expect(why, contains('could not be read'));
+    });
   });
 
   group('systemctlMainPid', () {
-    test('null for a unit that cannot possibly exist', () {
-      expect(
-        systemctlMainPid('no-such-unit-program-driver-release-test.service'),
-        isNull,
+    test('Unreadable for a unit that cannot possibly exist, not Inactive, '
+        'on a machine with no systemctl at all', () async {
+      final result = await systemctlMainPid(
+        'no-such-unit-program-driver-release-test.service',
       );
+      // On Linux this would read a real inactive unit's MainPID=0 (Inactive);
+      // off Linux, or anywhere /usr/bin/systemctl doesn't exist, the process
+      // launch itself fails — Unreadable, not a silent Inactive.
+      if (!Platform.isLinux) {
+        expect(result, isA<MainPidUnreadable>());
+      }
+    });
+
+    test('Unreadable, not a thrown exception, when the call outlasts the '
+        'timeout', () async {
+      // A real systemctl call completes in milliseconds; a zero timeout
+      // cannot be met, so this exercises the timeout path on any platform
+      // without needing systemctl to exist at all.
+      final result = await systemctlMainPid(
+        'irrelevant.service',
+        timeout: Duration.zero,
+      );
+      expect(result, isA<MainPidUnreadable>());
     });
   });
 
@@ -163,18 +244,53 @@ void main() {
       () async {
         if (Platform.isLinux) {
           markTestSkipped(
-            'this machine can read a real pidfd; see verdictOnRunner for '
-            'the testable decision logic',
+            'this machine can read a real pidfd; see the Linux-only group '
+            'below for the production path',
           );
           return;
         }
         final check = checkProgramDriverIsRunner(
-          suitName: 'suit-1',
-          mainPidOf: (_) => 1,
+          suit: _suit('suit-1'),
+          mainPidOf: (_) async => const MainPidRunning(1),
         );
         final why = await check(client);
         expect(why, isNotNull);
         expect(why, contains('cannot confirm'));
+      },
+    );
+
+    test(
+      'on Linux, the real pidfd read: the peer IS this test process, so a '
+      'fake MainPID equal to this process\'s own pid is accepted, and any '
+      'other pid is refused as a possible takeover',
+      () async {
+        if (!Platform.isLinux) {
+          markTestSkipped(
+            'needs a real SO_PEERPIDFD read, only available on Linux; see '
+            'the off-Linux group above for the refuse-rather-than-allow '
+            'guarantee this machine can verify',
+          );
+          return;
+        }
+        final myPid = pid;
+        String? confirmed;
+
+        final acceptingCheck = checkProgramDriverIsRunner(
+          suit: _suit('suit-1'),
+          mainPidOf: (unit) async => MainPidRunning(myPid),
+          onConfirmed: (detail) => confirmed = detail,
+        );
+        expect(await acceptingCheck(client), isNull);
+        expect(confirmed, isNotNull);
+        expect(confirmed, contains('$myPid'));
+
+        final refusingCheck = checkProgramDriverIsRunner(
+          suit: _suit('suit-1'),
+          mainPidOf: (unit) async => MainPidRunning(myPid + 1),
+        );
+        final why = await refusingCheck(client);
+        expect(why, isNotNull);
+        expect(why, contains('does not match'));
       },
     );
   });

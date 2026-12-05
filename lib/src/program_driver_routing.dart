@@ -18,9 +18,11 @@ import 'program_driver_release.dart';
 /// an opt-in release match, a no-op here — see `program_driver_release.dart`
 /// for why) and [checkProgramDriverIsRunner] (the peer process is
 /// confirmed as the suit's own runner, closing a program left running
-/// squatting on `driver.sock`, task 179). [_say] gets one line per
-/// connection, allowed or refused, distinguishable for infra's own
-/// post-deploy check that a real `Starts` still runs with both checks on.
+/// squatting on `driver.sock`). [_say] gets one line per connection: the
+/// specific match on an allow (via [checkProgramDriverIsRunner]'s
+/// `onConfirmed`), or the refusal reason on a refusal — distinguishable
+/// for infra's own post-deploy check that a real `Starts` still runs with
+/// both checks on.
 final class ProgramDriversBySuit {
   ProgramDriversBySuit(
     this._socketDir, {
@@ -50,8 +52,12 @@ final class ProgramDriversBySuit {
         chainedCheckDriver([
           checkDriverRelease(expectedUser: user, expected: _expectedRelease),
           checkProgramDriverIsRunner(
-            suitName: suit.name,
+            suit: suit,
             mainPidOf: _mainPidOf,
+            onConfirmed: (detail) => _say(
+              'program driver suit ${suit.name}: connection accepted '
+              '(user $user, $detail)',
+            ),
           ),
         ]),
         suitName: suit.name,
@@ -63,6 +69,9 @@ final class ProgramDriversBySuit {
 
 void _stderrSay(String line) => stderr.writeln(line);
 
+/// Logs only a REFUSAL generically: an allow is already logged, with more
+/// detail than this wrapper has, by [checkProgramDriverIsRunner]'s own
+/// `onConfirmed` callback.
 CheckDriver _logged(
   CheckDriver check, {
   required String suitName,
@@ -70,11 +79,9 @@ CheckDriver _logged(
 }) {
   return (Socket driver) async {
     final refusal = await check(driver);
-    say(
-      refusal == null
-          ? 'program driver suit $suitName: connection accepted'
-          : 'program driver suit $suitName: connection refused: $refusal',
-    );
+    if (refusal != null) {
+      say('program driver suit $suitName: connection refused: $refusal');
+    }
     return refusal;
   };
 }
