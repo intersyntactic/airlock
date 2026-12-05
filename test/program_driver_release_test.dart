@@ -275,18 +275,36 @@ void main() {
         final myPid = pid;
         String? confirmed;
 
+        // The fake must answer for ONE unit only — the contained unit
+        // running, the open unit inactive — or both reads being Running
+        // makes the code correctly refuse as "both active", which isn't
+        // what this test means to exercise.
         final acceptingCheck = checkProgramDriverIsRunner(
           suit: _suit('suit-1'),
-          mainPidOf: (unit) async => MainPidRunning(myPid),
+          mainPidOf: (unit) async => unit.contains('program-contained')
+              ? MainPidRunning(myPid)
+              : const MainPidInactive(),
           onConfirmed: (detail) => confirmed = detail,
         );
         expect(await acceptingCheck(client), isNull);
         expect(confirmed, isNotNull);
         expect(confirmed, contains('$myPid'));
 
+        // Mirror: the open unit running instead of the contained one is
+        // accepted the same way.
+        final acceptingViaOpen = checkProgramDriverIsRunner(
+          suit: _suit('suit-1'),
+          mainPidOf: (unit) async => unit.contains('program-open')
+              ? MainPidRunning(myPid)
+              : const MainPidInactive(),
+        );
+        expect(await acceptingViaOpen(client), isNull);
+
         final refusingCheck = checkProgramDriverIsRunner(
           suit: _suit('suit-1'),
-          mainPidOf: (unit) async => MainPidRunning(myPid + 1),
+          mainPidOf: (unit) async => unit.contains('program-contained')
+              ? MainPidRunning(myPid + 1)
+              : const MainPidInactive(),
         );
         final why = await refusingCheck(client);
         expect(why, isNotNull);
