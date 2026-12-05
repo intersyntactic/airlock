@@ -323,6 +323,8 @@ void main() {
         writeRejection: airlock.writeRejection,
         writeLogbookEntry: airlock.writeLogbookEntry,
         writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
         say: (_) {},
         drainOn: neverDrains.stream,
       );
