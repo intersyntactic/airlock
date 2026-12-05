@@ -185,6 +185,9 @@ Future<void> main() async {
     onTrajectoryStarted: (trajectory, at, replyEndpoint) => grants
         .noteTrajectoryStart(trajectory, at: at, replyEndpoint: replyEndpoint),
     onRulesVersion: grants.noteRulesVersion,
+    onCallSettingsChosen: grants.noteAllowedCallSettingsChoice,
+    writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+    writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
     webAddressReplies: const TeamsReplyRequests(),
     // No writer wired for pinned-body replies yet: when one is, build its
     // collection as `PinnedBodyReplyWriters.of(writers) ?? (throw

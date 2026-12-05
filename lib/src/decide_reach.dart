@@ -8,15 +8,12 @@ import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
 import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart'
     show ProposedRequest;
 
-/// The decision [AirlockAllowedCallSettingsChoice] entry this package has
-/// not yet started writing (task 128): no module writes a settings choice
-/// for the airlock to answer, so [GrantsReaches.decide] always passes a
-/// null `newestAllowedChoice` — the design's own answer to "no one has
-/// chosen" (`RulesVersion.callSettingsGrantFor`'s doc). This typedef exists
-/// only so the mapping below type-checks for every case
-/// [CallSettingsGrant] has, even though only [FromStartingModel] can ever
-/// fire until task 128 lands.
-typedef _CallChoiceDecision = ({
+/// The [AirlockAllowedCallSettingsChoice] entry a trajectory's newest
+/// allowed choice was written as, and the entry itself: what
+/// [RulesVersion.callSettingsGrantFor] carries through untouched as its
+/// own opaque `D`, and [_callSettingsGranted] reads back once the grant
+/// names a row that still covers it.
+typedef CallChoiceDecision = ({
   EntryId entry,
   AirlockAllowedCallSettingsChoice allowed,
 });
@@ -44,6 +41,7 @@ typedef _CallChoiceDecision = ({
 final class GrantsReaches {
   final _atOf = <TrajectoryId, TrajectoryAddress?>{};
   final _replyEndpointOf = <TrajectoryId, ReplyEndpoint?>{};
+  final _newestAllowedChoiceOf = <TrajectoryId, CallChoiceDecision>{};
   RulesVersion? _rulesVersion;
 
   /// [trajectory]'s own conversation address and replyEndpoint, read from
@@ -61,6 +59,19 @@ final class GrantsReaches {
   /// decision beyond [Reads]/[Writes]/[Starts] is made under from now on.
   void noteRulesVersion(RulesVersion version) {
     _rulesVersion = version;
+  }
+
+  /// [trajectory]'s newest allowed call-settings choice, [decision] —
+  /// whichever of the airlock's own [AirlockAllowedCallSettingsChoice]
+  /// entries for it was judged most recently, live or rebuilt from the
+  /// backlog. Every later model call checks [decision]'s row still covers
+  /// it against the live rules version, so a row narrowed since can still
+  /// withdraw it.
+  void noteAllowedCallSettingsChoice(
+    TrajectoryId trajectory,
+    CallChoiceDecision decision,
+  ) {
+    _newestAllowedChoiceOf[trajectory] = decision;
   }
 
   Decision decide(
@@ -98,7 +109,11 @@ final class GrantsReaches {
       CallsTheModel() => switch (_rulesVersion) {
         null => const Deny(NoRulesEntry()),
         final rulesVersion => Allow.toCallTheModel(
-          _callSettingsGranted(rulesVersion, at),
+          _callSettingsGranted(
+            rulesVersion,
+            at,
+            _newestAllowedChoiceOf[trajectory],
+          ),
         ),
       },
     };
@@ -203,17 +218,26 @@ Decision _grantFetch(
     ),
 };
 
-/// What an allowed [CallsTheModel] goes out as: the person's newest allowed
-/// choice, once task 128 builds tracking it, or [rulesVersion]'s starting
-/// model until then — [RulesVersion.callSettingsGrantFor]'s own answer to
-/// "no one has chosen" when given a null `newestAllowedChoice`, which is
-/// every call today.
+/// What an allowed [CallsTheModel] goes out as: [choice]'s own settings when
+/// a row still covers them, or [rulesVersion]'s starting model when there is
+/// none or it was withdrawn — [RulesVersion.callSettingsGrantFor]'s own
+/// answer either way.
 CallSettingsGranted _callSettingsGranted(
   RulesVersion rulesVersion,
   TrajectoryAddress? at,
+  CallChoiceDecision? choice,
 ) {
-  final granted = rulesVersion.callSettingsGrantFor<_CallChoiceDecision>(
-    newestAllowedChoice: null,
+  final granted = rulesVersion.callSettingsGrantFor<CallChoiceDecision>(
+    newestAllowedChoice: switch (choice) {
+      null => null,
+      (entry: final entry, allowed: final allowed) => (
+        decision: (entry: entry, allowed: allowed),
+        row: allowed.row,
+        chooser: allowed.chooser,
+        settings: allowed.settings,
+        effortChosen: allowed.effortChosen,
+      ),
+    },
     at: at,
   );
   return switch (granted) {

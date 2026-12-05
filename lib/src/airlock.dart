@@ -7,6 +7,8 @@ import 'package:async/async.dart' show StreamGroup;
 import 'package:is_airlock_api/is_airlock_api.dart';
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
     show ReplyEndpoint, RepliesUnderWebAddress;
+import 'package:is_docking_station_api/is_docking_station_api.dart'
+    show CallSettingsChosen;
 import 'package:is_docking_station_api/trajectory_followers.dart'
     show
         CallSettingsChosenRead,
@@ -30,6 +32,7 @@ import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
 import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart'
     show ProposedRequest;
 
+import 'decide_reach.dart' show CallChoiceDecision;
 import 'entry_index.dart';
 import 'logbook_client.dart';
 import 'trajectory.dart';
@@ -227,6 +230,34 @@ final class Airlock<R, P> implements DecidesActionsAndWritesToTheLogbook<R, P> {
   Future<void> writeLogbookEntry(String line) async {
     await _logbook.send(skippedMalformedEntryKind, utf8.encode(line));
   }
+
+  /// Writes [allowed] as its own [AirlockAllowedCallSettingsChoice.kind]
+  /// entry: a fresh chain no trajectory owns, same as every other
+  /// decision this package keeps. Returns the entry's own id, what
+  /// [CallChoiceDecision.entry] names wherever this choice governs a
+  /// later model call.
+  Future<EntryId> writeAllowedCallSettingsChoice(
+    AirlockAllowedCallSettingsChoice allowed,
+  ) async {
+    final id = await _logbook.send(
+      AirlockAllowedCallSettingsChoice.kind,
+      utf8.encode(jsonEncode(allowed.toJson())),
+    );
+    return EntryId.parse(id.hex)!;
+  }
+
+  /// Writes [refused] as its own [AirlockRefusedCallSettingsChoice.kind]
+  /// entry: a kind of its own, never a case of
+  /// [AirlockAllowedCallSettingsChoice], so reading the newest allowed
+  /// choice can never pick up a refusal.
+  Future<void> writeRefusedCallSettingsChoice(
+    AirlockRefusedCallSettingsChoice refused,
+  ) async {
+    await _logbook.send(
+      AirlockRefusedCallSettingsChoice.kind,
+      utf8.encode(jsonEncode(refused.toJson())),
+    );
+  }
 }
 
 /// A historical entry [runAirlockService] skipped instead of crashing on,
@@ -291,6 +322,13 @@ final _fileRequestTakenKind = Kind.parse('file-request-taken')!;
 final _trajectoryClosedKind = Kind.trajectoryClosed;
 final _modelRequestKind = Kind.parse(ModelRequestFromPieces.kind)!;
 final _modelRequestPieceKind = Kind.parse(ModelRequestPiece.kind)!;
+final _callSettingsChosenKind = Kind.parse('call-settings-chosen')!;
+final _allowedCallSettingsChoiceKind = Kind.parse(
+  AirlockAllowedCallSettingsChoice.kind,
+)!;
+final _refusedCallSettingsChoiceKind = Kind.parse(
+  AirlockRefusedCallSettingsChoice.kind,
+)!;
 
 /// Every kind the airlock reads from the logbook. Pass to
 /// [LogbookReader.subscribe]'s `kinds` so the airlock asks for exactly
@@ -310,6 +348,9 @@ final kindsTheAirlockReads = {
   _trajectoryClosedKind,
   _modelRequestKind,
   _modelRequestPieceKind,
+  _callSettingsChosenKind,
+  _allowedCallSettingsChoiceKind,
+  _refusedCallSettingsChoiceKind,
 };
 
 /// Merged into [runAirlockService]'s subscription to mean "stop here":
@@ -501,6 +542,34 @@ final class _PendingFileGrant {
   ObjectId? taken;
 }
 
+/// [body] read as an [AirlockAllowedCallSettingsChoice]; null when it is
+/// not valid UTF-8, not JSON, or not that shape.
+AirlockAllowedCallSettingsChoice? _decodeAllowedCallSettingsChoice(
+  Uint8List body,
+) {
+  try {
+    return AirlockAllowedCallSettingsChoice.fromJson(
+      JsonObject.decode(utf8.decode(body)),
+    );
+  } on FormatException {
+    return null;
+  }
+}
+
+/// [body] read as an [AirlockRefusedCallSettingsChoice]; null when it is
+/// not valid UTF-8, not JSON, or not that shape.
+AirlockRefusedCallSettingsChoice? _decodeRefusedCallSettingsChoice(
+  Uint8List body,
+) {
+  try {
+    return AirlockRefusedCallSettingsChoice.fromJson(
+      JsonObject.decode(utf8.decode(body)),
+    );
+  } on FormatException {
+    return null;
+  }
+}
+
 /// One `proposed` entry, held from the backlog until it is known whether
 /// [runAirlockService] already answered it in an earlier run.
 final class _Buffered {
@@ -599,6 +668,12 @@ Future<void> runAirlockService({
   )?
   onTrajectoryStarted,
   void Function(RulesVersion version)? onRulesVersion,
+  void Function(TrajectoryId trajectory, CallChoiceDecision decision)?
+  onCallSettingsChosen,
+  required Future<EntryId> Function(AirlockAllowedCallSettingsChoice allowed)
+  writeAllowedCallSettingsChoice,
+  required Future<void> Function(AirlockRefusedCallSettingsChoice refused)
+  writeRefusedCallSettingsChoice,
   WritesReplyRequests<RepliesUnderWebAddress>? webAddressReplies,
   PinnedBodyReplyWriters? pinnedBodyReplies,
   Stream<void> drainOn = const _WatchesProcessSigterm(),
@@ -671,6 +746,96 @@ Future<void> runAirlockService({
       pendingFileGrants.remove(proposed);
     }
     openRunOf.remove(suit);
+  }
+
+  // Call-settings judging: the trajectory a relayed event's
+  // own admission named it onto — the choice names only the event, never
+  // the trajectory itself (is_docking_station_api's own design) — and
+  // each trajectory's own conversation address, duplicated from what
+  // [onTrajectoryStarted] already reports, since [GrantsReaches] keeps
+  // its own copy privately and judging needs one here too.
+  final admittedEventOf = <ObjectId, TrajectoryId>{};
+  final atOf = <TrajectoryId, TrajectoryAddress?>{};
+
+  // The newest `rules-version` this service has read, the same value
+  // [onRulesVersion] hands to [GrantsReaches]: judging a choice needs it
+  // directly, not only through that callback.
+  RulesVersion? currentRulesVersion;
+
+  // A `call-settings-chosen` entry already answered, by an allowed or a
+  // refused choice already in the logbook: never judged twice. Rebuilt
+  // from the backlog the same way [answered] is.
+  final judgedChoices = <EntryId>{};
+
+  // Judges [choice] (named [entry] by its own logbook id, admitted onto
+  // [trajectoryId]) against [currentRulesVersion]: allowed under a
+  // [ChoiceAllowed] row, written as [AirlockAllowedCallSettingsChoice]
+  // and noted as the trajectory's newest allowed choice; refused
+  // otherwise, written as [AirlockRefusedCallSettingsChoice] and
+  // changing nothing else. Adds [entry] to [judgedChoices] synchronously,
+  // before either write: two live deliveries of the same entry, arriving
+  // before its own echo comes back off the subscription, must not judge
+  // it twice (its caller's own judgedChoices.contains check only catches
+  // a delivery that arrives after this one has already finished).
+  Future<void> judgeCallSettingsChoice(
+    EntryId entry,
+    CallSettingsChosen choice,
+    TrajectoryId trajectoryId,
+  ) async {
+    judgedChoices.add(entry);
+    final rulesVersion = currentRulesVersion;
+    if (rulesVersion == null) {
+      await writeRefusedCallSettingsChoice(
+        AirlockRefusedCallSettingsChoice(
+          trajectoryId: trajectoryId,
+          choice: entry,
+          chooser: choice.chooser,
+          reason: const NoRulesEntry(),
+        ),
+      );
+      return;
+    }
+    switch (rulesVersion.choiceUnderRules(
+      chooser: choice.chooser,
+      at: atOf[trajectoryId],
+      settings: choice.settings,
+      effortChosen: choice.effort,
+    )) {
+      case ChoiceAllowed(row: final row, person: final person, version: final version):
+        final allowed = AirlockAllowedCallSettingsChoice(
+          trajectoryId: trajectoryId,
+          choice: entry,
+          chooser: choice.chooser,
+          person: person,
+          row: row,
+          rules: version,
+          settings: choice.settings,
+          effortChosen: choice.effort,
+        );
+        final decisionEntry = await writeAllowedCallSettingsChoice(allowed);
+        onCallSettingsChosen?.call(trajectoryId, (
+          entry: decisionEntry,
+          allowed: allowed,
+        ));
+      case ChooserOnNoList(:final version):
+        await writeRefusedCallSettingsChoice(
+          AirlockRefusedCallSettingsChoice(
+            trajectoryId: trajectoryId,
+            choice: entry,
+            chooser: choice.chooser,
+            reason: ChooserIsOnNoList(rules: version),
+          ),
+        );
+      case NoRowCoversChoice(person: final person, version: final version):
+        await writeRefusedCallSettingsChoice(
+          AirlockRefusedCallSettingsChoice(
+            trajectoryId: trajectoryId,
+            choice: entry,
+            chooser: choice.chooser,
+            reason: NoRowLetsPersonChoose(person, rules: version),
+          ),
+        );
+    }
   }
 
   // Case A (task 55): a proposal whose trajectory has no rules or suit
@@ -866,6 +1031,7 @@ Future<void> runAirlockService({
           rulesTable: RulesTable.fromJson,
         )) {
           case TrajectoryStarts<TrajectoryMakeup, RulesTable>(
+            event: final event,
             trajectory: final trajectoryId,
             address: final address,
             containingAddress: final containingAddress,
@@ -874,9 +1040,15 @@ Future<void> runAirlockService({
           ):
             rulesOf[trajectoryId] = makeup;
             final at = (address: address, containingAddress: containingAddress);
+            atOf[trajectoryId] = at;
+            admittedEventOf[event] = trajectoryId;
             onTrajectoryStarted?.call(trajectoryId, at, replyEndpoint);
             if (build(trajectoryId) != null) await releaseAwaiting(trajectoryId);
-          case EventGoesOnTrajectory<TrajectoryMakeup, RulesTable>():
+          case EventGoesOnTrajectory<TrajectoryMakeup, RulesTable>(
+            event: final event,
+            trajectory: final trajectoryId,
+          ):
+            admittedEventOf[event] = trajectoryId;
           case EventJoinsMission<TrajectoryMakeup, RulesTable>():
           case EventNotAdmittedRead<TrajectoryMakeup, RulesTable>():
           case NotADecision<TrajectoryMakeup, RulesTable>():
@@ -921,7 +1093,8 @@ Future<void> runAirlockService({
             table: final table,
           ):
             say('airlock service: rules version ${version.hex} in force');
-            onRulesVersion?.call(RulesVersion(version, table));
+            currentRulesVersion = RulesVersion(version, table);
+            onRulesVersion?.call(currentRulesVersion);
           case UnreadableForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
             :final why,
           ):
@@ -1092,6 +1265,86 @@ Future<void> runAirlockService({
         // service tracked, or was already answered — either way, this
         // taken names nothing left to update.
         pendingFileGrants[proposed]?.taken = id;
+
+      case Entry(:final kind, :final id, recorded: final recorded)
+          when kind == _callSettingsChosenKind:
+        switch (readForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
+          recorded,
+          logbookId: id,
+          trajectoryMakeup: TrajectoryMakeup.fromJson,
+          rulesTable: RulesTable.fromJson,
+        )) {
+          case CallSettingsChosenRead<TrajectoryMakeup, RulesTable>(
+            entry: final entry,
+            choice: final choice,
+          ):
+            if (judgedChoices.contains(entry)) {
+              say('${entry.hex}: already judged, skipping');
+              break;
+            }
+            final trajectoryId = admittedEventOf[choice.event];
+            if (trajectoryId == null) {
+              final line =
+                  '${id.hex}: call-settings-chosen names an event with no '
+                  'admission on record, skipping';
+              say(line);
+              await writeLogbookEntry(line);
+              break;
+            }
+            await judgeCallSettingsChoice(entry, choice, trajectoryId);
+          case UnreadableForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
+            :final why,
+          ):
+            final line =
+                '${id.hex}: call-settings-chosen entry unreadable: $why';
+            say(line);
+            await writeLogbookEntry(line);
+          case TrajectoryStarts<TrajectoryMakeup, RulesTable>():
+          case EventGoesOnTrajectory<TrajectoryMakeup, RulesTable>():
+          case EventJoinsMission<TrajectoryMakeup, RulesTable>():
+          case EventNotAdmittedRead<TrajectoryMakeup, RulesTable>():
+          case NotADecision<TrajectoryMakeup, RulesTable>():
+          case MissionEndedRead<TrajectoryMakeup, RulesTable>():
+          case TrajectoryClosedRead<TrajectoryMakeup, RulesTable>():
+          case RulesVersionRead<TrajectoryMakeup, RulesTable>():
+            // kind == _callSettingsChosenKind, so readForTrajectoryFollowers
+            // only ever reaches its call-settings-chosen branch here.
+            assert(false, 'call-settings-chosen entry read unexpectedly');
+        }
+
+      case Entry(:final kind, :final id, :final body)
+          when kind == _allowedCallSettingsChoiceKind:
+        // Rebuilds judgedChoices and newestAllowedChoiceOf from the
+        // backlog after a restart; on the live path this merely repeats
+        // what judgeCallSettingsChoice already noted synchronously the
+        // moment it wrote this exact entry — a model call decided before
+        // this entry's own subscription echo arrives back must not run
+        // under a stale choice, so that path can't wait for this one.
+        final allowed = _decodeAllowedCallSettingsChoice(body);
+        if (allowed == null) {
+          final line =
+              '${id.hex}: not an airlock-allowed-call-settings-choice entry';
+          say(line);
+          await writeLogbookEntry(line);
+          break;
+        }
+        judgedChoices.add(allowed.choice);
+        onCallSettingsChosen?.call(allowed.trajectoryId, (
+          entry: EntryId.parse(id.hex)!,
+          allowed: allowed,
+        ));
+
+      case Entry(:final kind, :final id, :final body)
+          when kind == _refusedCallSettingsChoiceKind:
+        final refused = _decodeRefusedCallSettingsChoice(body);
+        if (refused == null) {
+          final line =
+              '${id.hex}: not an airlock-refused-call-settings-choice entry';
+          say(line);
+          await writeLogbookEntry(line);
+          break;
+        }
+        judgedChoices.add(refused.choice);
 
       case Entry(:final kind, :final id, :final entryId, :final body)
           when kind == _proposedKind:

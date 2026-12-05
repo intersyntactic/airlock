@@ -255,6 +255,8 @@ void main() {
         entryIndex: entryIndex,
         writeRejection: airlock.writeRejection,
         writeLogbookEntry: airlock.writeLogbookEntry,
+        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
         writeFileGrantOutcome: airlock.writeFileGrantOutcome,
         say: (_) {},
         drainOn: drain.stream,
