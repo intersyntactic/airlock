@@ -11,6 +11,8 @@ import 'dart:typed_data';
 
 import 'package:is_logbook/is_logbook.dart';
 import 'package:is_logbook/service.dart';
+import 'package:is_unix_socket_user_check/is_unix_socket_user_check.dart'
+    show UserId;
 
 /// A running [LogbookService], writing into its own temp directory.
 final class LogbookServiceHarness {
@@ -41,11 +43,12 @@ final class LogbookServiceHarness {
   /// the same directory, in the same process, is refused.
   Logbook get logbook => _service.logbook;
 
-  /// Starts the service, granting this process's own user [kinds] to
-  /// send, and a read socket too when [withReadSocket]. [uidOf] answers
-  /// [LogbookService.start]'s own check that `users-assigned-to-trajectory`
-  /// names real users — a map of made-up uids for the loop/suit names a
-  /// test writes, rather than real OS accounts.
+  /// Starts the service, granting this process's own user [kinds] to send
+  /// and read back, and a read socket too when [withReadSocket]. [uidOf]
+  /// answers [LogbookService.start]'s own check that
+  /// `users-assigned-to-trajectory` names real users — a map of made-up
+  /// uids for the loop/suit names a test writes, rather than real OS
+  /// accounts.
   static Future<LogbookServiceHarness> start(
     List<String> kinds, {
     bool withReadSocket = false,
@@ -53,8 +56,15 @@ final class LogbookServiceHarness {
   }) async {
     final dir = Directory.systemTemp.createTempSync('logbook_service_test_');
     final me = Process.runSync('id', ['-un']).stdout.toString().trim();
+    // `reads: $me *` matches this harness's pre-0.7.0 behavior, when the
+    // read socket didn't check who was reading at all: several tests here
+    // call `LogbookReader.subscribe()` with no `kinds` (every kind) and
+    // expect to see everything written during the test, not just this
+    // user's own send kinds.
     final senders = SenderTable.parse(
-      Uint8List.fromList(utf8.encode('$me ${kinds.join(' ')}\n')),
+      Uint8List.fromList(
+        utf8.encode('$me ${kinds.join(' ')}\nreads: $me *\n'),
+      ),
     );
     final socketPath = '${dir.path}/logbook.sock';
     final readSocketPath = withReadSocket

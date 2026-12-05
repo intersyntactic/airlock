@@ -14,9 +14,9 @@ dependencies:
   is_airlock_api: ^0.29.1
   is_flight_rules: ^0.17.0
   checked_json: ^0.5.0
-  is_logbook_client: ^0.6.0
+  is_logbook_client: ^0.8.0
   is_content_id: ^0.2.0
-  is_logbook_format: ^0.1.0
+  is_logbook_format: ^0.2.0
   is_docking_station_api: ^0.18.0
   is_conversation_vocabulary: ^0.3.3
   is_model_vocabulary: ^0.5.1
@@ -34,7 +34,7 @@ dev_dependencies:
   analyzer: ^14.7.0
   # Only to start a real LogbookService in tests (logbook_service_harness.dart)
   # — never imported by lib/ or bin/, which depend on is_logbook_client alone.
-  is_logbook: ^0.5.0
+  is_logbook: ^0.7.2
   is_shapes: ^0.7.0
   lints: ^6.1.0
   test: ^1.25.0
