@@ -107,47 +107,61 @@ SystemdUnitMainPid parseSystemctlMainPid(int exitCode, Object? stdout) {
 /// blocking subprocess spawn here would block the whole airlock service's
 /// isolate — every other suit's connection, trajectory and timer — on one
 /// `systemctl` call for as long as that call takes, with no bound if
-/// systemd or the system bus is slow. [timeout] bounds it; a `systemctl`
-/// call that outlasts it is [MainPidUnreadable], the same as any other
-/// failed read, and the process is killed and reaped rather than left
-/// running: a timeout under a wedged system bus is exactly the condition
-/// in which this runs often, and a leaked `systemctl` per connection would
-/// compound.
+/// systemd or the system bus is slow. [timeout] bounds the whole call,
+/// the process launch included, not only the wait after it starts; a
+/// `systemctl` call that outlasts it is [MainPidUnreadable], the same as
+/// any other failed read, and the process is killed and reaped rather
+/// than left running: a timeout under a wedged system bus is exactly the
+/// condition in which this runs often, and a leaked `systemctl` per
+/// connection would compound. Both stdout and stderr are drained: if
+/// `systemctl` ever writes enough to stderr to fill its pipe while
+/// nothing reads it, the write blocks, and a perfectly readable unit
+/// would time out for no reason but this code's own neglect.
 typedef MainPidOf = Future<SystemdUnitMainPid> Function(ProgramDriverUnit unit);
 
 Future<SystemdUnitMainPid> systemctlMainPid(
   ProgramDriverUnit unit, {
   Duration timeout = const Duration(seconds: 5),
 }) async {
-  final Process process;
+  Process? process;
   try {
-    process = await Process.start('/usr/bin/systemctl', [
-      'show',
-      '-p',
-      'MainPID',
-      '--value',
-      unit.serviceName,
-    ]);
+    return await Future(() async {
+      process = await Process.start('/usr/bin/systemctl', [
+        'show',
+        '-p',
+        'MainPID',
+        '--value',
+        unit.serviceName,
+      ]);
+      final out = process!.stdout.transform(utf8.decoder).join();
+      final stderrDrained = process!.stderr.drain<void>();
+      final stdoutText = await out;
+      await stderrDrained;
+      final exitCode = await process!.exitCode;
+      return parseSystemctlMainPid(exitCode, stdoutText);
+    }).timeout(timeout);
+  } on TimeoutException {
+    await _killAndReap(process);
+    return MainPidUnreadable('systemctl timed out after $timeout');
   } on ProcessException catch (e) {
     // No /usr/bin/systemctl at all (off Linux, or a misconfigured box):
     // failing this read closed, the same as any other unreadable MainPID,
     // rather than letting the exception crash the whole connection check.
     return MainPidUnreadable('systemctl unavailable: ${e.message}');
+  } on Object catch (e) {
+    // Anything else (an undecodable stdout stream, a process-handling
+    // error this function didn't name in advance): fail closed the same
+    // way, never let it escape past a CheckDriver's refusal-string
+    // contract as a thrown exception.
+    await _killAndReap(process);
+    return MainPidUnreadable('systemctl failed: $e');
   }
-  Future<(String, int)> waitForIt() async {
-    final out = await process.stdout.transform(utf8.decoder).join();
-    final exitCode = await process.exitCode;
-    return (out, exitCode);
-  }
+}
 
-  try {
-    final (out, exitCode) = await waitForIt().timeout(timeout);
-    return parseSystemctlMainPid(exitCode, out);
-  } on TimeoutException {
-    process.kill(ProcessSignal.sigkill);
-    await process.exitCode; // reap it, so it doesn't outlive this call
-    return MainPidUnreadable('systemctl timed out after $timeout');
-  }
+Future<void> _killAndReap(Process? process) async {
+  if (process == null) return;
+  process.kill(ProcessSignal.sigkill);
+  await process.exitCode;
 }
 
 /// Builds a [CheckDriver] that refuses a program driver connection unless
