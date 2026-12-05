@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.11.0
+
+Judges `call-settings-chosen` entries against the live rules version,
+writing `AirlockAllowedCallSettingsChoice` or
+`AirlockRefusedCallSettingsChoice`, and feeds an allowed choice into
+`GrantsReaches` so a trajectory's next model call goes under its
+newest allowed choice rather than always the starting model.
+
+Moves to `is_logbook_client` ^0.8.0 and `is_logbook_format` ^0.2.0,
+unblocked by `is_relay` 0.14.1 moving `is_teams_module`'s existing
+dependency onto client 0.8.0 (no `is_teams_module` release needed).
+The read socket now checks a reader's `reads:` grant by kind;
+`LogbookReader.tip` returns `Future<ObjectId?>` (airlock never calls
+`.tip(`).
+
+Adds `bin/subscribed_kinds.dart`, printing the kinds airlock
+subscribes to, for infra's deploy to check a `reads:` grant against
+without hand-copying `kindsTheAirlockReads`.
+
+Fixes `runAirlockService` hanging forever if the logbook subscription
+ends cleanly with no SIGTERM in flight — `StreamGroup.merge` waits for
+every merged stream to end, and the SIGTERM watch never does on its
+own, so the service was left reading nothing instead of exiting for
+systemd to restart it (issue #60).
+
 ## 0.10.1
 
 Fixes the same live bug as 0.9.2: `kindsTheAirlockReads` had no
