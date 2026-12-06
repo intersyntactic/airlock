@@ -416,8 +416,7 @@ final class _WatchesProcessSigterm extends Stream<void> {
 /// `proposed` field [readOutcomeOfProposedAction] reads back) is
 /// [EntryId.parse] of that same [Entry.id]'s hex, since [EntryId] is
 /// is_airlock_api's own type, not is_logbook's — equal in value, never in
-/// type. is_shapes is removing [EntryId.of] (0.7.0, once every caller has
-/// moved off); nothing here hashes `recorded` for an [EntryId] anymore.
+/// type.
 
 /// `users-assigned-to-trajectory`'s body: logbook-07 confirmed the shape,
 /// fixed by the logbook and refused in any other (loop_launcher's task 16
