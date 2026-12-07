@@ -1157,6 +1157,11 @@ Future<void> runAirlockService({
           await writeLogbookEntry(line);
           break;
         }
+        // Safe to trust with no check here: the logbook's sender table
+        // refuses this kind from anyone but trajectory_runner's own user,
+        // and refuses a second assignment for one trajectory
+        // (users-assigned-again), so every entry reaching this point is
+        // the one writer's one assignment.
         suitOf[assigned.trajectory] = assigned.suit;
         if (build(assigned.trajectory) != null) {
           await releaseAwaiting(assigned.trajectory);
