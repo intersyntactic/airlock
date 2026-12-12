@@ -1782,43 +1782,48 @@ void main() {
       'skipped, not crashed: a loop user may write any bytes under its own '
       'kind, and utf8.decode throws on them before '
       'readOutcomeOfProposedAction ever sees the JSON', () async {
-    final malformedResult = _fakeEntry(
-      outcomeOfProposedActionKind,
-      null,
-      Uint8List.fromList([0xFF, 0xFE, 0x00]),
-      trajectory: fakeTrajectoryId(
-        utf8.encode('fake trajectory for malformed result'),
-      ),
+    final trajectory = fakeTrajectoryId(
+      utf8.encode('fake trajectory for malformed result'),
     );
-
+    // Extends the first decision the service reads, so the service finds
+    // the proposal it answers by its chain and goes on to decode the body.
+    Entry? malformedResult;
     final entryIndex = EntryIndex();
+    Object? died;
     unawaited(
       _runService(
         harness,
         subscribe: () async* {
-          yield malformedResult;
-          yield* LogbookReader(harness.readSocketPath!).subscribe();
+          await for (final item in LogbookReader(
+            harness.readSocketPath!,
+          ).subscribe()) {
+            yield item;
+            if (malformedResult != null) continue;
+            if (item case Entry(:final kind, :final id)
+                when kind == Kind.parse(AirlockDecisionOnAction.kind)) {
+              yield malformedResult = _fakeEntry(
+                outcomeOfProposedActionKind,
+                id,
+                Uint8List.fromList([0xFF, 0xFE, 0x00]),
+                trajectory: trajectory,
+              );
+            }
+          }
         },
         entryIndex: entryIndex,
-      ),
+      ).catchError((Object e) => died = e),
     );
 
-    // A well-formed trajectory proposed afterward still gets answered —
-    // proof the invalid-UTF-8 result entry didn't crash the run loop.
-    final proposedId = await _proposeReadAtRealPlace(
-      LogbookWriter(harness.socketPath),
-      0,
-    );
-    final answer = await _awaitAnswer(harness, proposedId);
-    expect(answer, isNotNull, reason: 'service died on the malformed result');
+    await _proposeReadAtRealPlace(LogbookWriter(harness.socketPath), 0);
+    await _awaitValue(() => malformedResult);
+    // A moment for the service to read the malformed result after it.
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(died, isNull, reason: 'service died on the malformed result');
 
     // Not indexed with silently-corrupted content: entryIndex still
     // knows this entry's trajectory (so ownership/liveness lookups still
     // work), even though its body couldn't be decoded.
-    expect(
-      entryIndex.trajectoryOf(malformedResult.id),
-      malformedResult.trajectory,
-    );
+    expect(entryIndex.trajectoryOf(malformedResult!.id), trajectory);
   });
 
   test(

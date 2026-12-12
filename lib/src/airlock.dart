@@ -230,11 +230,11 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// Writes [request] as a [fileRequestGrantedKind] entry extending
   /// [decision]'s chain, naming [suit], and clears [decision] from
   /// [_decisionHash]: a grant gets no [writeResult] of its own, so
-  /// nothing here is left to leak. Unlike [writeResult], a failed write
-  /// is not retried: nothing has run yet, and a restart answers a
-  /// decision with nothing after it. A grant too large or the wrong shape
-  /// to keep, such as a write of a very large file, is answered by a
-  /// small outcome in its place.
+  /// nothing here is left to leak. A [LogbookFailed] write retries the
+  /// same bytes with backoff: a restart could only answer the bare
+  /// decision as stopped partway, though nothing has run. A grant too
+  /// large or the wrong shape to keep, such as a write of a very large
+  /// file, is answered by a small outcome in its place.
   @override
   Future<void> writeFileGrant(
     AirlockDecisionOnAction decision,
@@ -247,16 +247,22 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
         '${decision.trajectoryId}: writeFileGrant called before writeDecision',
       );
     }
+    final body = utf8.encode(
+      jsonEncode(fileRequestGrantedToJson(decision.proposed, suit, request)),
+    );
     try {
-      await _logbook.send(
-        fileRequestGrantedKind,
-        utf8.encode(
-          jsonEncode(
-            fileRequestGrantedToJson(decision.proposed, suit, request),
-          ),
-        ),
-        previous: previous,
-      );
+      for (var attempt = 0; ; attempt++) {
+        try {
+          await _logbook.send(
+            fileRequestGrantedKind,
+            body,
+            previous: previous,
+          );
+          return;
+        } on LogbookFailed {
+          await _sleep(_backoff(attempt));
+        }
+      }
     } on LogbookNotTip {
       return;
     } on LogbookRefused catch (e) {

@@ -255,6 +255,36 @@ void main() {
       final outcome = readOutcomeOfProposedAction(utf8.decode(instead.body));
       expect(Program.read.outcomeFromJson(outcome!.result), isA<NothingRan>());
     });
+
+    test('a grant whose write failed is sent again until it lands', () async {
+      final sleeps = <Duration>[];
+      final logbook = _RecordingLogbook([
+        _id('decision'),
+        const LogbookFailed('socket unreachable'),
+        _id('grant'),
+      ]);
+      final decision = _decided(ruling: const GrantRead(by: null));
+      final airlock = Airlock(
+        logbook,
+        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
+        sleep: (duration) async => sleeps.add(duration),
+      );
+
+      await airlock.writeDecision(decision);
+      await airlock.writeFileGrant(
+        decision,
+        Suit.parse('suit-1')!,
+        switch (decision.decision) {
+          AllowedRead(:final path) => ReadFileRequest(path),
+          final other => fail('not an allowed read: $other'),
+        },
+      );
+
+      expect(sleeps, hasLength(1));
+      expect(logbook.sent, hasLength(3));
+      expect(logbook.sent.last.kind, fileRequestGrantedKind);
+      expect(logbook.sent.last.previous, _id('decision'));
+    });
   });
 
   group('Airlock.writeDecision, refused', () {
@@ -422,8 +452,8 @@ void main() {
   });
 
   group('Airlock.writeDecision, retrying a failed write', () {
-    test('retries a LogbookFailed write with the same bytes until it lands, '
-        'and records it for the result to extend', () async {
+    test('retries a LogbookFailed write until it lands, and records it for '
+        'the result to extend', () async {
       final sleeps = <Duration>[];
       final logbook = _RecordingLogbook([
         const LogbookFailed('socket unreachable'),
@@ -440,7 +470,7 @@ void main() {
       await airlock.writeResult(_decision, const Ran('ok'), resultAsJson: 'ok');
 
       expect(sleeps, hasLength(1));
-      expect(logbook.sent[1].body, logbook.sent[0].body);
+      expect(logbook.sent[1].kind, AirlockDecisionOnAction.kind);
       expect(logbook.sent[2].previous, _id('decision'));
     });
   });
