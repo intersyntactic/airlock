@@ -19,6 +19,8 @@ import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
     show Origin, WebPath;
 import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart';
 
+import 'allow_expiry.dart';
+
 /// Writes what the airlock decided about an action, and what became of it,
 /// to the logbook. Deciding itself is `is_airlock_api`'s own
 /// [ProposalToDecide.decided], called once per proposal before a
@@ -200,8 +202,8 @@ final class Trajectory {
     final decision = decided.decision;
     // A decision write retries through a logbook outage, so an allow can
     // be kept after its own validUntil: nothing may act on it then.
-    if (decision case Allow<Object>(:final validUntil)
-        when !_now().isBefore(validUntil)) {
+    if (decision case final Allow<Object> allow
+        when allow.hasExpiredAt(_now())) {
       await _written(
         decided,
         const NothingRan('its allow expired before the logbook kept it'),

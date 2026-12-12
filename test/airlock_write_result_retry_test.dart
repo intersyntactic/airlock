@@ -286,7 +286,7 @@ void main() {
       expect(logbook.sent.last.previous, _id('decision'));
     });
 
-    test('a grant whose write failed after its allow expired is answered '
+    test('a grant whose allow expires during a retry\'s backoff is answered '
         'NothingRan instead of sent again', () async {
       final sleeps = <Duration>[];
       final logbook = _RecordingLogbook([
@@ -295,12 +295,17 @@ void main() {
         _id('small outcome'),
       ]);
       final decision = _decided(ruling: const GrantRead(by: null));
+      // Before the allow's validUntil, which _decided puts in 2100, until
+      // the backoff passes it.
+      var clock = DateTime.utc(2099);
       final airlock = Airlock(
         logbook,
         entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
-        sleep: (duration) async => sleeps.add(duration),
-        // Past the allow's validUntil, which _decided puts in 2100.
-        now: () => DateTime.utc(2101),
+        sleep: (duration) async {
+          sleeps.add(duration);
+          clock = DateTime.utc(2101);
+        },
+        now: () => clock,
       );
 
       await airlock.writeDecision(decision);
@@ -313,7 +318,7 @@ void main() {
         },
       );
 
-      expect(sleeps, isEmpty);
+      expect(sleeps, hasLength(1));
       expect(logbook.sent, hasLength(3));
       final instead = logbook.sent.last;
       expect(instead.kind, outcomeOfProposedActionKind);

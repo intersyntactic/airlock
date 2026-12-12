@@ -1195,6 +1195,54 @@ void main() {
     );
   });
 
+  test('a taken whose body can\'t be read still takes the grant its chain '
+      'extends, so the grant is answered, not stuck', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    final run = await _serving(writer);
+    final proposedId = await _proposeReadAtRealPlace(writer, 0);
+    await _runOnceAndDrain(harness, onRead: _grantRead);
+    final grant = _entries(harness.journalDir).firstWhere(
+      (bytes) => utf8
+          .decode(bytes, allowMalformed: true)
+          .startsWith('$fileRequestGrantedKind\n'),
+    );
+
+    // Stop, then a taken naming no proposal: the stop's answer loses the
+    // tip to it, so only the taken itself is left to answer the grant.
+    _written(
+      await writer.write(
+        Kind.parse('file-driver-stopped')!,
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({'suit': 'suit-1', 'run': run, 'result': 'exit-code'}),
+          ),
+        ),
+      ),
+    );
+    _written(
+      await writer.write(
+        Kind.parse('file-request-taken')!,
+        Uint8List.fromList(utf8.encode('{}')),
+        previous: ObjectId.of(grant),
+      ),
+    );
+
+    final lines = <String>[];
+    unawaited(_runService(harness, say: lines.add));
+
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(
+      answer,
+      isNotNull,
+      reason: 'the grant was left stuck behind an unreadable taken',
+    );
+    expect(
+      Program.read.outcomeFromJson(answer!.result),
+      isA<StoppedPartway<ReadResult>>(),
+    );
+    expect(lines, contains(contains('not a file-request-taken entry')));
+  });
+
   test('a grant whose run was replaced by a new one is answered when its '
       'taken is read, not left for the new run\'s stop', () async {
     final writer = LogbookWriter(harness.socketPath);

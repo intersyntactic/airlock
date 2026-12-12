@@ -38,6 +38,7 @@ import 'package:is_model_vocabulary/is_model_vocabulary.dart'
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
 import 'package:is_pool_user_vocabulary/is_pool_user_vocabulary.dart' show Suit;
 
+import 'allow_expiry.dart';
 import 'decide_reach.dart' show CallChoiceDecision;
 import 'entry_index.dart';
 import 'logbook_client.dart';
@@ -268,6 +269,18 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
     );
     try {
       for (var attempt = 0; ; attempt++) {
+        // Checked before every retry, after its backoff. If an earlier
+        // attempt landed after all, this answer loses the tip to it and
+        // the grant stands: only its driver can still refuse it then.
+        if (decision.decision case final Allow<Object> allow
+            when attempt > 0 && allow.hasExpiredAt(_now())) {
+          await _answerInstead(
+            decision,
+            previous,
+            const NothingRan('its allow expired before its grant was kept'),
+          );
+          return;
+        }
         try {
           await _logbook.send(
             fileRequestGrantedKind,
@@ -276,15 +289,6 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
           );
           return;
         } on LogbookFailed {
-          if (decision.decision case Allow<Object>(:final validUntil)
-              when !_now().isBefore(validUntil)) {
-            await _answerInstead(
-              decision,
-              previous,
-              const NothingRan('its allow expired before its grant was kept'),
-            );
-            return;
-          }
           await _sleep(_backoff(attempt));
         }
       }
@@ -1774,14 +1778,9 @@ Future<void> runAirlockService({
 
       case Entry(:final kind, :final id, :final previous, :final body)
           when kind == _fileRequestTakenKind:
-        final proposed = _decodeFileRequestTaken(body);
-        if (proposed == null) {
-          final line = '${id.hex}: not a file-request-taken entry';
-          say(line);
-          await writeLogbookEntry(line);
-          break;
-        }
-        // The grant it extends says which proposal it takes, not its body.
+        // The grant it extends says which proposal it takes, not its body,
+        // so a body that can't be read is logged and the take still counts:
+        // the grant's tip has moved to it either way.
         // A taken on no grant this service read updates nothing; nor does
         // one whose grant is missing from pendingFileGrants, already
         // answered.
@@ -1793,12 +1792,18 @@ Future<void> runAirlockService({
           say('${id.hex}: file-request-taken on no grant this service read');
           break;
         }
-        if (grantProposal != proposed) {
-          final line =
-              '${id.hex}: file-request-taken names ${proposed.hex} but '
-              'takes ${grantProposal.hex} by its chain';
-          say(line);
-          await writeLogbookEntry(line);
+        switch (_decodeFileRequestTaken(body)) {
+          case null:
+            final line = '${id.hex}: not a file-request-taken entry';
+            say(line);
+            await writeLogbookEntry(line);
+          case final proposed when proposed != grantProposal:
+            final line =
+                '${id.hex}: file-request-taken names ${proposed.hex} but '
+                'takes ${grantProposal.hex} by its chain';
+            say(line);
+            await writeLogbookEntry(line);
+          case _:
         }
         proposalOfChainEntry[id] = grantProposal;
         final grant = pendingFileGrants[grantProposal];
