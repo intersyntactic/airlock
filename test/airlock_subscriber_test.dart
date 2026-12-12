@@ -6,12 +6,22 @@ import 'dart:typed_data';
 import 'package:is_airlock/is_airlock.dart';
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
     show
+        BodyFieldName,
+        encodeReplyEndpoint,
         PinnedBodyFields,
         RepliesUnderWebAddress,
         RepliesWithPinnedBodyFields,
         ReplyEndpoint;
 import 'package:is_logbook_client/is_logbook_client.dart';
-import 'package:is_logbook_format/is_logbook_format.dart' show Kind;
+import 'package:is_logbook_format/is_logbook_format.dart'
+    show
+        DecisionBody,
+        DenyHead,
+        Kind,
+        RefusalWithoutDetail,
+        RefusedWithoutDetail;
+import 'package:is_unix_socket_user_check/is_unix_socket_user_check.dart'
+    show UserId;
 import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
     show AddressPrefix, Origin, PathPrefix, WebPath;
 import 'package:test/test.dart';
@@ -51,6 +61,22 @@ Entry _fakeEntry(
     previous: previous,
     trajectory: trajectory,
     recorded: recorded,
+  );
+}
+
+/// Stores [entry] in the logbook through [writer], so the logbook holds
+/// the very bytes a test then hands [runAirlockService] in an order of
+/// its own choosing: the logbook accepts a decision only on an entry it
+/// stores.
+Future<void> _store(LogbookWriter writer, Entry entry) async {
+  final recorded = entry.recorded;
+  final bodyStart = recorded.indexOf(0x0A, recorded.indexOf(0x0A) + 1) + 1;
+  _written(
+    await writer.write(
+      entry.kind,
+      Uint8List.sublistView(recorded, bodyStart),
+      previous: entry.previous,
+    ),
   );
 }
 
@@ -388,13 +414,14 @@ List<String> _grantLines(Directory journalDir) => [
 /// Every [kind] entry's own body, decoded, in [journalDir] so far — the
 /// same `<kind>\n<previous>\n<body>` reading [_grantLines] uses, for a kind
 /// whose body is a JSON object rather than a line of text.
-List<JsonObject> _entriesOfKind(Directory journalDir, String kind) => [
-  for (final bytes in _entries(journalDir))
-    utf8.decode(bytes, allowMalformed: true),
-].where((text) => text.startsWith('$kind\n')).map((text) {
-  final start = text.indexOf('{');
-  return JsonObject.decode(text.substring(start));
-}).toList();
+List<JsonObject> _entriesOfKind(Directory journalDir, String kind) =>
+    [
+      for (final bytes in _entries(journalDir))
+        utf8.decode(bytes, allowMalformed: true),
+    ].where((text) => text.startsWith('$kind\n')).map((text) {
+      final start = text.indexOf('{');
+      return JsonObject.decode(text.substring(start));
+    }).toList();
 
 /// Polls [read] every 20ms until it answers non-null, or fails the test
 /// after [timeout]: for a value a closure captures as a side effect of
@@ -534,6 +561,192 @@ final class _FakeAsksTheModel implements AsksTheModel {
   }
 }
 
+/// The ruling for every reach no test here proposes: these tests propose
+/// only reads and model calls.
+const _notProposedHere = Refuse(RefusedByRules('no test here proposes this'));
+
+ReadRuling _grantRead(Reads _) => const GrantRead(by: null);
+ModelCallRuling _refuseModelCall(CallsTheModel _) => _notProposedHere;
+ModelDriver? _noModelDriver(ModelSignInName _) => null;
+Drivers _noDrivers(Suit _) =>
+    const (files: null, programs: null, web: null, model: null);
+void _sayNothing(String _) {}
+
+/// [runAirlockService] writing to [harness]'s logbook and, unless
+/// [subscribe] says otherwise, reading the kinds production reads
+/// ([kindsTheAirlockReads]): every read granted unless
+/// [onRead] says otherwise, every model call refused unless [onModelCall]
+/// says otherwise, and no drivers unless [driversFor] gives some. It drains
+/// only when [drainOn] fires.
+Future<void> _runService(
+  LogbookServiceHarness harness, {
+  Stream<Subscribed> Function()? subscribe,
+  EntryIndex? entryIndex,
+  ReadRuling Function(Reads reach) onRead = _grantRead,
+  ModelCallRuling Function(CallsTheModel reach) onModelCall = _refuseModelCall,
+  ModelDriver? Function(ModelSignInName signIn) modelDriverOf = _noModelDriver,
+  Drivers Function(Suit suit) driversFor = _noDrivers,
+  bool proposalsEnabled = true,
+  void Function(String line) say = _sayNothing,
+  Future<void> Function(AirlockRefusalOfUndecidedEntry refusal)? writeRefusal,
+  void Function(
+    TrajectoryId trajectory,
+    TrajectoryAddress? at,
+    TrajectoryMakeup makeup,
+    EntryId admission,
+    ReplyEndpoint? replyEndpoint,
+  )?
+  onTrajectoryStarted,
+  void Function(TrajectoryId trajectory, CallChoiceDecision decision)?
+  onCallSettingsChosen,
+  void Function(RulesVersion? version)? onRulesVersion,
+  Stream<void>? drainOn,
+  SendsToTheLogbook? sends,
+  Duration allowValidFor = const Duration(minutes: 5),
+}) {
+  final index = entryIndex ?? EntryIndex();
+  final airlock = Airlock(
+    sends ?? LogbookClient(harness.socketPath),
+    entryOn: index.entryOn,
+  );
+  return runAirlockService(
+    subscribe:
+        subscribe ??
+        () => LogbookReader(
+          harness.readSocketPath!,
+        ).subscribe(kinds: kindsTheAirlockReads),
+    airlock: airlock,
+    driversFor: driversFor,
+    proposalsEnabled: proposalsEnabled,
+    entryIndex: index,
+    writeRefusal: writeRefusal ?? airlock.writeRefusal,
+    writeLogbookEntry: airlock.writeLogbookEntry,
+    writeOutcomeExtending: airlock.writeOutcomeExtending,
+    writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+    writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+    say: say,
+    onTrajectoryStarted: onTrajectoryStarted,
+    onCallSettingsChosen: onCallSettingsChosen,
+    onRulesVersion: onRulesVersion,
+    modelDriverOf: modelDriverOf,
+    onRead: (_, reach) => onRead(reach),
+    onWrite: (_, _) => _notProposedHere,
+    onStart: (_, _) => _notProposedHere,
+    onWebRequests: (_, _) => _notProposedHere,
+    onFetch: (_, _) => _notProposedHere,
+    onModelCall: (_, reach) => onModelCall(reach),
+    onReply: (_, _) => _notProposedHere,
+    drainOn: drainOn ?? StreamController<void>().stream,
+    allowValidFor: allowValidFor,
+  );
+}
+
+/// One run of the service over the whole backlog: caught up, given a
+/// moment to act on what it decided, then drained to a stop. Calling it
+/// twice is a true restart, not two services racing, so a count taken in
+/// [onRead] after the second call is of what that run did.
+///
+/// Count read rulings, not journal entries, to catch a re-decide: a deny
+/// decided again has byte-identical bytes, which the logbook answers as
+/// AlreadyRecorded rather than as a new entry.
+Future<void> _runOnceAndDrain(
+  LogbookServiceHarness harness, {
+  required ReadRuling Function(Reads reach) onRead,
+  bool proposalsEnabled = true,
+}) async {
+  final caughtUp = Completer<void>();
+  final drain = StreamController<void>();
+  final serviceDone = _runService(
+    harness,
+    onRead: onRead,
+    proposalsEnabled: proposalsEnabled,
+    say: (line) {
+      if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
+        caughtUp.complete();
+      }
+    },
+    drainOn: drain.stream,
+  );
+  await caughtUp.future.timeout(
+    const Duration(seconds: 2),
+    onTimeout: () => fail('service never reported caught up'),
+  );
+  // A moment for a (buggy) re-decide to land before draining.
+  await Future<void>.delayed(const Duration(milliseconds: 200));
+  drain.add(null);
+  await drain.close();
+  await serviceDone.timeout(
+    const Duration(seconds: 2),
+    onTimeout: () => fail('service did not drain to a stop'),
+  );
+}
+
+/// Sends every entry but an outcome, where it stops as the process would
+/// if it died between a decision and its outcome.
+final class _StopsBeforeAnyOutcome implements SendsToTheLogbook {
+  const _StopsBeforeAnyOutcome(this._logbook);
+
+  final SendsToTheLogbook _logbook;
+
+  @override
+  Future<ObjectId> send(String kind, Uint8List body, {ObjectId? previous}) {
+    if (kind == outcomeOfProposedActionKind) {
+      throw StateError('stopped before writing the outcome');
+    }
+    return _logbook.send(kind, body, previous: previous);
+  }
+}
+
+/// Sends every entry but an outcome, which it refuses as the sender table
+/// would refuse every outcome from this user.
+final class _RefusesOutcomes implements SendsToTheLogbook {
+  const _RefusesOutcomes(this._logbook);
+
+  final SendsToTheLogbook _logbook;
+
+  @override
+  Future<ObjectId> send(String kind, Uint8List body, {ObjectId? previous}) {
+    if (kind == outcomeOfProposedActionKind) {
+      throw const LogbookRefused(
+        RefusedWithoutDetail(RefusalWithoutDetail.notOwner),
+      );
+    }
+    return _logbook.send(kind, body, previous: previous);
+  }
+}
+
+/// A [SendsToTheLogbook] that holds back every file grant until [release]
+/// completes, as a grant retried through an outage lands late. [held]
+/// completes when one is held.
+final class _HoldsGrants implements SendsToTheLogbook {
+  _HoldsGrants(this._logbook);
+
+  final SendsToTheLogbook _logbook;
+  final held = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<ObjectId> send(
+    String kind,
+    Uint8List body, {
+    ObjectId? previous,
+  }) async {
+    if (kind == fileRequestGrantedKind) {
+      if (!held.isCompleted) held.complete();
+      await release.future;
+    }
+    return _logbook.send(kind, body, previous: previous);
+  }
+}
+
+/// A `writeRefusal` that adds each refusal to [refusals] instead of
+/// writing it: for entries a test hands the service without storing them,
+/// since the logbook refuses any decision on an entry it never stored.
+Future<void> Function(AirlockRefusalOfUndecidedEntry refusal) _recordInto(
+  List<AirlockRefusalOfUndecidedEntry> refusals,
+) =>
+    (refusal) async => refusals.add(refusal);
+
 void main() {
   late LogbookServiceHarness harness;
 
@@ -548,6 +761,7 @@ void main() {
         'airlock-decision-on-web-request',
         'outcome-of-proposed-action',
         'skipped-malformed-entry',
+        'trajectory-closed',
         fileRequestGrantedKind,
         'file-driver-serving',
         'file-driver-stopped',
@@ -581,46 +795,56 @@ void main() {
   test(
     'builds a trajectory from admitted+assigned and answers a proposed read',
     () async {
-      final proposedId = await _propose(LogbookWriter(harness.socketPath));
-
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
+      final proposedId = await _proposeReadAtRealPlace(
+        LogbookWriter(harness.socketPath),
+        0,
       );
 
-      unawaited(
-        runAirlockService(
-          subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
-          airlock: airlock,
-          driversFor: (_) =>
-              const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-          say: (_) {},
-        ),
-      );
+      unawaited(_runService(harness));
 
       final answer = await _awaitAnswer(harness, proposedId);
       expect(answer, isNotNull, reason: 'no answer within 2s');
-      final outcome = decodeOutcome(
-        answer!.result,
-        (json, field) => decodeReadResult(json, field),
-      );
-      // _propose's own place (`1`) is not a parseable PlaceInTrajectory, so
-      // this never reaches _consider: it is answered as Rejected, the same
-      // NothingRan shape a real decide-then-carry-out would also produce
-      // with every driver slot null. What this test actually proves is
-      // that *something* answers the proposal end to end.
+      // Granted, then not carried out: no file driver is serving.
+      final outcome = Program.read.outcomeFromJson(answer!.result);
       expect(outcome, isA<NothingRan>());
     },
   );
+
+  test('an unreadable proposal on a stored trajectory is refused with an '
+      'answer the logbook accepts', () async {
+    final proposedId = await _propose(LogbookWriter(harness.socketPath));
+    final said = <String>[];
+    var ruled = 0;
+
+    final serviceDone = _runService(
+      harness,
+      say: said.add,
+      onRead: (_) {
+        ruled++;
+        return const GrantRead(by: null);
+      },
+    );
+
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(
+      answer,
+      isNotNull,
+      reason: 'no answer within 2s; the service said: $said',
+    );
+    expect(Program.read.outcomeFromJson(answer!.result), isA<NothingRan>());
+    expect(
+      ruled,
+      0,
+      reason: 'refused as unreadable, never decided and answered for another '
+          'reason',
+    );
+    expect(said, anyElement(contains('proposal unreadable')));
+    // The service is still running: the refusal did not end it.
+    var ended = false;
+    unawaited(serviceDone.whenComplete(() => ended = true));
+    await Future<void>.delayed(Duration.zero);
+    expect(ended, isFalse);
+  });
 
   test('an allowed read writes a file-request-granted entry, and rebuilding '
       "answered from it stops a restart deciding the same proposal twice "
@@ -628,69 +852,13 @@ void main() {
     final writer = LogbookWriter(harness.socketPath);
     await _serving(writer);
     final proposedId = await _proposeReadAtRealPlace(writer, 0);
-    // Counts decide() calls, not journal entries: a re-decide of this
-    // exact proposal writes byte-identical decision/grant bodies, which
-    // the logbook's content-addressed store answers as AlreadyRecorded
-    // rather than a new entry — so counting entries after a restart
-    // cannot tell "answered skipped the re-decide" from "re-decided, but
-    // the write deduped" (caught in review: Noether named this exact gap
-    // after the first fix for the test's race had already landed).
-    // Whether decide() ran again is the one signal neither dedup nor
-    // retiming can mask.
     var decided = 0;
-
-    // A true restart, not two services racing: each run is caught up on
-    // the whole backlog, given a moment past that to act on anything it
-    // decided to do, and drained to a stop before the next run starts —
-    // so the second run's count is of what THAT run did, not a poll an
-    // already-finished first run could satisfy alone.
-    Future<void> runOnce() async {
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) {
-          decided++;
-          return const Allow.withNoPaths(by: null);
-        },
-        entryOn: entryIndex.entryOn,
-      );
-      final caughtUp = Completer<void>();
-      final drain = StreamController<void>();
-      final serviceDone = runAirlockService(
-        subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
-        airlock: airlock,
-        driversFor: (_) =>
-            const (files: null, programs: null, web: null, model: null),
-        proposalsEnabled: true,
-        entryIndex: entryIndex,
-        writeRejection: airlock.writeRejection,
-        writeLogbookEntry: airlock.writeLogbookEntry,
-        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-        say: (line) {
-          if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
-            caughtUp.complete();
-          }
-        },
-        drainOn: drain.stream,
-      );
-      await caughtUp.future.timeout(
-        const Duration(seconds: 2),
-        onTimeout: () => fail('service never reported caught up'),
-      );
-      // No result ever follows a grant, so there is nothing to await but
-      // a moment for a (buggy) re-decide to land before draining.
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      drain.add(null);
-      await drain.close();
-      await serviceDone.timeout(
-        const Duration(seconds: 2),
-        onTimeout: () => fail('service did not drain to a stop'),
-      );
+    ReadRuling countAndGrant(Reads _) {
+      decided++;
+      return const GrantRead(by: null);
     }
 
-    await runOnce();
+    await _runOnceAndDrain(harness, onRead: countAndGrant);
     expect(decided, 1);
     final grants = _grantLines(harness.journalDir);
     expect(grants, hasLength(1));
@@ -700,15 +868,506 @@ void main() {
     expect(body.string('proposed'), proposedId.hex);
 
     // A second run over the same backlog is a restart: answered must
-    // already count this proposal's grant, or decide() runs again. The
+    // already count this proposal's grant, or it is decided again. The
     // first run has fully drained before this one starts.
-    await runOnce();
+    await _runOnceAndDrain(harness, onRead: countAndGrant);
     expect(
       decided,
       1,
       reason:
           'answered must stop a restart from deciding the same '
           'proposal again',
+    );
+  });
+
+  test('a restart after an allow was kept but before its outcome answers '
+      'the proposal and never decides it again', () async {
+    final proposedId = await _proposeReadAtRealPlace(
+      LogbookWriter(harness.socketPath),
+      0,
+    );
+    var decided = 0;
+    ReadRuling countAndGrant(Reads _) {
+      decided++;
+      return const GrantRead(by: null);
+    }
+
+    await expectLater(
+      _runService(
+        harness,
+        onRead: countAndGrant,
+        sends: _StopsBeforeAnyOutcome(LogbookClient(harness.socketPath)),
+      ),
+      throwsA(isA<StateError>()),
+    );
+    expect(decided, 1);
+
+    // The logbook keeps one decision per proposal, and an allow decided
+    // again has a new valid-until, so a second decision would be refused.
+    await _runOnceAndDrain(harness, onRead: countAndGrant);
+    await _runOnceAndDrain(harness, onRead: countAndGrant);
+    expect(decided, 1);
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(answer, isNotNull);
+    expect(
+      Program.read.outcomeFromJson(answer!.result),
+      isA<StoppedPartway<Object?>>(),
+      reason: 'whether an allow ran before the stop is unknown',
+    );
+  });
+
+  test('an allow on a trajectory closed before it was written is answered by '
+      'a deny with the reason, so the loop waiting on it is answered', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    final (trajectory, assigned) = await _admitAndAssign(writer);
+    final proposal = await writer.write(
+      Kind.parse(ActionProposedByAgentLoop.kind)!,
+      utf8.encode(
+        jsonEncode({
+          'program': 'read',
+          'place': [0, 0, 0],
+          'input': 'a.txt',
+        }),
+      ),
+      previous: assigned,
+    );
+    final proposedId = switch (proposal) {
+      Written(:final entry) => EntryId.parse(entry.hex)!,
+      _ => fail('the proposal was not kept: $proposal'),
+    };
+    final closed = await writer.write(
+      Kind.trajectoryClosed,
+      utf8.encode(
+        jsonEncode({
+          'decisionFormat': 2,
+          'by': 'person',
+          'trajectory': trajectory.hex,
+          'mission': trajectory.hex,
+          'operator': 'nick',
+          'reason': 'test',
+        }),
+      ),
+    );
+    expect(closed, isA<Written>());
+
+    await _runOnceAndDrain(harness, onRead: _grantRead);
+
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(answer, isNotNull, reason: 'the loop must get an outcome');
+    final outcome = Program.read.outcomeFromJson(answer!.result);
+    expect(outcome, isA<NothingRan>());
+    expect((outcome as NothingRan).why, contains('its trajectory closed'));
+  });
+
+  test('an outcome answers the proposal its chain extends, not the one its '
+      'body names', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    final answeredByChain = await _proposeReadAtRealPlace(writer, 0);
+    final second = await writer.write(
+      Kind.parse(ActionProposedByAgentLoop.kind)!,
+      utf8.encode(
+        jsonEncode({
+          'program': 'read',
+          'place': [0, 0, 1],
+          'input': 'b.txt',
+        }),
+      ),
+      previous: ObjectId.parse(answeredByChain.hex),
+    );
+    final namedInBody = switch (second) {
+      Written(:final entry) => EntryId.parse(entry.hex)!,
+      _ => fail('the second proposal was not kept: $second'),
+    };
+    final deny = await writer.write(
+      Kind.parse(AirlockDecisionOnAction.kind)!,
+      DecisionBody(
+        ObjectId.parse(answeredByChain.hex)!,
+        DenyHead.deny,
+        Uint8List(0),
+      ).encode(),
+    );
+    final denyEntry = switch (deny) {
+      Written(:final entry) => entry,
+      _ => fail('the deny was not kept: $deny'),
+    };
+    await writer.write(
+      Kind.parse(outcomeOfProposedActionKind)!,
+      utf8.encode(
+        jsonEncode(
+          outcomeOfProposedActionToJson(
+            namedInBody,
+            const NothingRan('names another proposal').toJson((_) => null),
+          ),
+        ),
+      ),
+      previous: denyEntry,
+    );
+    var decided = 0;
+    ReadRuling countAndGrant(Reads _) {
+      decided++;
+      return const GrantRead(by: null);
+    }
+
+    await _runOnceAndDrain(harness, onRead: countAndGrant);
+
+    expect(
+      decided,
+      1,
+      reason:
+          'the proposal the body named has no outcome on its own chain, '
+          'so it is still decided',
+    );
+  });
+
+  test('a file grant answers the proposal its chain extends, not the one its '
+      'body names', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    final grantedByChain = await _proposeReadAtRealPlace(writer, 0);
+    final namedInBody = EntryId.parse(
+      _written(
+        await writer.write(
+          Kind.parse(ActionProposedByAgentLoop.kind)!,
+          utf8.encode(
+            jsonEncode({
+              'program': 'read',
+              'place': [0, 0, 1],
+              'input': 'b.txt',
+            }),
+          ),
+          previous: ObjectId.parse(grantedByChain.hex),
+        ),
+      ).hex,
+    )!;
+    final decision = _written(
+      await writer.write(
+        Kind.parse(AirlockDecisionOnAction.kind)!,
+        DecisionBody(
+          ObjectId.parse(grantedByChain.hex)!,
+          DenyHead.deny,
+          Uint8List(0),
+        ).encode(),
+      ),
+    );
+    await writer.write(
+      Kind.parse(fileRequestGrantedKind)!,
+      utf8.encode(
+        jsonEncode(
+          fileRequestGrantedToJson(
+            namedInBody,
+            Suit.parse('suit-1')!,
+            ReadFileRequest(RelativePath.parse('b.txt')!),
+          ),
+        ),
+      ),
+      previous: decision,
+    );
+    var decided = 0;
+    ReadRuling countAndGrant(Reads _) {
+      decided++;
+      return const GrantRead(by: null);
+    }
+
+    await _runOnceAndDrain(harness, onRead: countAndGrant);
+
+    expect(
+      decided,
+      1,
+      reason:
+          'the proposal the body named has no grant on its own chain, so '
+          'it is still decided',
+    );
+  });
+
+  test('a refusal of every outcome, met answering a proposal decided before '
+      'a restart, stops the service instead of leaving the loop waiting '
+      'quietly', () async {
+    await _proposeReadAtRealPlace(LogbookWriter(harness.socketPath), 0);
+    await expectLater(
+      _runService(
+        harness,
+        sends: _StopsBeforeAnyOutcome(LogbookClient(harness.socketPath)),
+      ),
+      throwsA(isA<StateError>()),
+    );
+
+    await expectLater(
+      _runService(
+        harness,
+        sends: _RefusesOutcomes(LogbookClient(harness.socketPath)),
+      ).timeout(const Duration(seconds: 2)),
+      throwsA(isA<LogbookRefused>()),
+    );
+  });
+
+  test('a refusal of every outcome, met answering a grant whose driver '
+      'stopped, stops the service with the grant still to answer', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    final run = await _serving(writer);
+    await _proposeReadAtRealPlace(writer, 0);
+    await _runOnceAndDrain(harness, onRead: _grantRead);
+    expect(_grantLines(harness.journalDir), hasLength(1));
+    await writer.write(
+      Kind.parse('file-driver-stopped')!,
+      Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({'suit': 'suit-1', 'run': run, 'result': 'exit-code'}),
+        ),
+      ),
+    );
+
+    await expectLater(
+      _runService(
+        harness,
+        sends: _RefusesOutcomes(LogbookClient(harness.socketPath)),
+      ).timeout(const Duration(seconds: 2)),
+      throwsA(isA<LogbookRefused>()),
+    );
+  });
+
+  test('a grant whose stop loses the tip to the driver\'s taken stays '
+      'pending, and the taken, read with no run open, answers it', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    final runA = await _serving(writer);
+    final proposedId = await _proposeReadAtRealPlace(writer, 0);
+    await _runOnceAndDrain(harness, onRead: _grantRead);
+    final grant = _entries(harness.journalDir).firstWhere(
+      (bytes) => utf8
+          .decode(bytes, allowMalformed: true)
+          .startsWith('$fileRequestGrantedKind\n'),
+    );
+
+    // The stop is logged before the take, so a restart replaying the stop
+    // writes its NothingRan extending the grant and finds the take there.
+    _written(
+      await writer.write(
+        Kind.parse('file-driver-stopped')!,
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({'suit': 'suit-1', 'run': runA, 'result': 'exit-code'}),
+          ),
+        ),
+      ),
+    );
+    _written(
+      await writer.write(
+        Kind.parse('file-request-taken')!,
+        Uint8List.fromList(
+          utf8.encode(jsonEncode({'proposed': proposedId.hex})),
+        ),
+        previous: ObjectId.of(grant),
+      ),
+    );
+
+    final lines = <String>[];
+    final caughtUp = Completer<void>();
+    unawaited(
+      _runService(
+        harness,
+        say: (line) {
+          lines.add(line);
+          if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
+            caughtUp.complete();
+          }
+        },
+      ),
+    );
+    await caughtUp.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => fail('service never reported caught up'),
+    );
+    expect(
+      lines,
+      contains(contains('another entry extends it first')),
+      reason: 'the stop must have lost the tip to the taken',
+    );
+
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(
+      answer,
+      isNotNull,
+      reason:
+          'the taken grant went unanswered: its stop dropped it, or the '
+          'taken, read with no run open, did not answer it',
+    );
+    expect(
+      Program.read.outcomeFromJson(answer!.result),
+      isA<StoppedPartway<ReadResult>>(),
+    );
+  });
+
+  test('a taken whose body can\'t be read still takes the grant its chain '
+      'extends, so the grant is answered, not stuck', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    final run = await _serving(writer);
+    final proposedId = await _proposeReadAtRealPlace(writer, 0);
+    await _runOnceAndDrain(harness, onRead: _grantRead);
+    final grant = _entries(harness.journalDir).firstWhere(
+      (bytes) => utf8
+          .decode(bytes, allowMalformed: true)
+          .startsWith('$fileRequestGrantedKind\n'),
+    );
+
+    // Stop, then a taken naming no proposal: the stop's answer loses the
+    // tip to it, so only the taken itself is left to answer the grant.
+    _written(
+      await writer.write(
+        Kind.parse('file-driver-stopped')!,
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({'suit': 'suit-1', 'run': run, 'result': 'exit-code'}),
+          ),
+        ),
+      ),
+    );
+    _written(
+      await writer.write(
+        Kind.parse('file-request-taken')!,
+        Uint8List.fromList(utf8.encode('{}')),
+        previous: ObjectId.of(grant),
+      ),
+    );
+
+    final lines = <String>[];
+    unawaited(_runService(harness, say: lines.add));
+
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(
+      answer,
+      isNotNull,
+      reason: 'the grant was left stuck behind an unreadable taken',
+    );
+    expect(
+      Program.read.outcomeFromJson(answer!.result),
+      isA<StoppedPartway<ReadResult>>(),
+    );
+    expect(lines, contains(contains('not a file-request-taken entry')));
+  });
+
+  test('a grant whose run was replaced by a new one is answered when its '
+      'taken is read, not left for the new run\'s stop', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    await _serving(writer);
+    final proposedId = await _proposeReadAtRealPlace(writer, 0);
+    await _runOnceAndDrain(harness, onRead: _grantRead);
+    final grant = _entries(harness.journalDir).firstWhere(
+      (bytes) => utf8
+          .decode(bytes, allowMalformed: true)
+          .startsWith('$fileRequestGrantedKind\n'),
+    );
+
+    // A new run with no stop before it ends the old one; the old run's
+    // taken lands after, so the old run's end loses the tip to it.
+    await _serving(writer);
+    _written(
+      await writer.write(
+        Kind.parse('file-request-taken')!,
+        Uint8List.fromList(
+          utf8.encode(jsonEncode({'proposed': proposedId.hex})),
+        ),
+        previous: ObjectId.of(grant),
+      ),
+    );
+
+    final lines = <String>[];
+    unawaited(_runService(harness, say: lines.add));
+
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(
+      answer,
+      isNotNull,
+      reason: 'the old run\'s taken grant was left for the new run\'s stop',
+    );
+    expect(
+      Program.read.outcomeFromJson(answer!.result),
+      isA<StoppedPartway<ReadResult>>(),
+    );
+    expect(lines, contains(contains('another entry extends it first')));
+  });
+
+  test('a grant kept after its suit\'s run stopped is answered NothingRan, '
+      'not left for a later run\'s stop', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    final run = await _serving(writer);
+    final proposedId = await _proposeReadAtRealPlace(writer, 0);
+    final sends = _HoldsGrants(LogbookClient(harness.socketPath));
+    final lines = <String>[];
+    unawaited(_runService(harness, sends: sends, say: lines.add));
+
+    await sends.held.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => fail('the service never granted the read'),
+    );
+    _written(
+      await writer.write(
+        Kind.parse('file-driver-stopped')!,
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({'suit': 'suit-1', 'run': run, 'result': 'exit-code'}),
+          ),
+        ),
+      ),
+    );
+    // The service is blocked on the held grant, so the stop is in the log
+    // first: it reads the stop with nothing pending, then the grant.
+    sends.release.complete();
+
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(
+      answer,
+      isNotNull,
+      reason: 'a grant kept with no run open was left for a later stop',
+    );
+    expect(Program.read.outcomeFromJson(answer!.result), isA<NothingRan>());
+    expect(_grantLines(harness.journalDir), hasLength(1));
+  });
+
+  test('an allow kept after its own validUntil is answered NothingRan, '
+      'never granted', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    await _serving(writer);
+    final proposedId = await _proposeReadAtRealPlace(writer, 0);
+
+    unawaited(_runService(harness, allowValidFor: Duration.zero));
+
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(
+      answer,
+      isNotNull,
+      reason: 'the expired allow was not answered; granted instead?',
+    );
+    final outcome = Program.read.outcomeFromJson(answer!.result);
+    expect(outcome, isA<NothingRan>());
+    expect((outcome as NothingRan).why, contains('expired'));
+    expect(_grantLines(harness.journalDir), isEmpty);
+  });
+
+  test('a proposal already answered by an outcome-of-proposed-action entry '
+      'is not decided again on restart', () async {
+    // No driver serving, so the granted read is answered by NothingRan
+    // directly: an outcome entry, never a grant.
+    final proposedId = await _proposeReadAtRealPlace(
+      LogbookWriter(harness.socketPath),
+      0,
+    );
+    var decided = 0;
+    ReadRuling countAndGrant(Reads _) {
+      decided++;
+      return const GrantRead(by: null);
+    }
+
+    await _runOnceAndDrain(harness, onRead: countAndGrant);
+    expect(decided, 1);
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(Program.read.outcomeFromJson(answer!.result), isA<NothingRan>());
+    expect(_grantLines(harness.journalDir), isEmpty);
+
+    await _runOnceAndDrain(harness, onRead: countAndGrant);
+    expect(
+      decided,
+      1,
+      reason:
+          'answered must count an outcome entry, or a restart decides '
+          'the same proposal again',
     );
   });
 
@@ -719,35 +1378,11 @@ void main() {
       final writer = LogbookWriter(harness.socketPath);
       final proposedId = await _proposeReadAtRealPlace(writer, 0);
 
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-      unawaited(
-        runAirlockService(
-          subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
-          airlock: airlock,
-          driversFor: (_) =>
-              const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-          say: (_) {},
-        ),
-      );
+      unawaited(_runService(harness));
 
       final answer = await _awaitAnswer(harness, proposedId);
       expect(answer, isNotNull, reason: 'no answer within 2s');
-      final outcome = decodeOutcome(
-        answer!.result,
-        (json, field) => decodeReadResult(json, field),
-      );
+      final outcome = Program.read.outcomeFromJson(answer!.result);
       expect(outcome, isA<NothingRan>());
       expect(
         (outcome as NothingRan).why,
@@ -792,26 +1427,10 @@ void main() {
     final neverTaken = EntryId.parse(neverTakenTip.hex)!;
     final taken = EntryId.parse(takenTip.hex)!;
 
-    final entryIndex = EntryIndex();
-    final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-      LogbookClient(harness.socketPath),
-      decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-      entryOn: entryIndex.entryOn,
-    );
     final caughtUp = Completer<void>();
     unawaited(
-      runAirlockService(
-        subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
-        airlock: airlock,
-        driversFor: (_) =>
-            const (files: null, programs: null, web: null, model: null),
-        proposalsEnabled: true,
-        entryIndex: entryIndex,
-        writeRejection: airlock.writeRejection,
-        writeLogbookEntry: airlock.writeLogbookEntry,
-        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+      _runService(
+        harness,
         say: (line) {
           if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
             caughtUp.complete();
@@ -830,11 +1449,20 @@ void main() {
     final grants = _grantLines(harness.journalDir);
     expect(grants, hasLength(2));
 
-    // The driver takes `taken`'s grant, but never `neverTaken`'s, then
-    // stops — a crash mid-work, or a suit handoff, same either way.
-    await writer.write(
-      Kind.parse('file-request-taken')!,
-      Uint8List.fromList(utf8.encode(jsonEncode({'proposed': taken.hex}))),
+    // The driver takes `taken`'s grant, extending it as a driver does, but
+    // never `neverTaken`'s, then stops — a crash mid-work, or a suit
+    // handoff, same either way.
+    final takenGrant = _entries(harness.journalDir).firstWhere((bytes) {
+      final text = utf8.decode(bytes, allowMalformed: true);
+      return text.startsWith('$fileRequestGrantedKind\n') &&
+          text.contains('"proposed":"${taken.hex}"');
+    });
+    _written(
+      await writer.write(
+        Kind.parse('file-request-taken')!,
+        Uint8List.fromList(utf8.encode(jsonEncode({'proposed': taken.hex}))),
+        previous: ObjectId.of(takenGrant),
+      ),
     );
     await writer.write(
       Kind.parse('file-driver-stopped')!,
@@ -846,21 +1474,23 @@ void main() {
     );
 
     final neverTakenAnswer = await _awaitAnswer(harness, neverTaken);
-    expect(neverTakenAnswer, isNotNull, reason: 'no answer within 2s');
     expect(
-      decodeOutcome(
-        neverTakenAnswer!.result,
-        (json, field) => decodeReadResult(json, field),
-      ),
+      neverTakenAnswer,
+      isNotNull,
+      reason: 'the never-taken grant got no answer within 2s',
+    );
+    expect(
+      Program.read.outcomeFromJson(neverTakenAnswer!.result),
       isA<NothingRan>(),
     );
 
     final takenAnswer = await _awaitAnswer(harness, taken);
-    expect(takenAnswer, isNotNull, reason: 'no answer within 2s');
-    final takenOutcome = decodeOutcome(
-      takenAnswer!.result,
-      (json, field) => decodeReadResult(json, field),
+    expect(
+      takenAnswer,
+      isNotNull,
+      reason: 'the taken grant got no answer within 2s',
     );
+    final takenOutcome = Program.read.outcomeFromJson(takenAnswer!.result);
     expect(takenOutcome, isA<StoppedPartway<ReadResult>>());
     expect(
       (takenOutcome as StoppedPartway<ReadResult>).why,
@@ -875,26 +1505,10 @@ void main() {
     await _serving(writer, run: 'run-a');
     final proposedId = await _proposeReadAtRealPlace(writer, 0);
 
-    final entryIndex = EntryIndex();
-    final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-      LogbookClient(harness.socketPath),
-      decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-      entryOn: entryIndex.entryOn,
-    );
     final caughtUp = Completer<void>();
     unawaited(
-      runAirlockService(
-        subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
-        airlock: airlock,
-        driversFor: (_) =>
-            const (files: null, programs: null, web: null, model: null),
-        proposalsEnabled: true,
-        entryIndex: entryIndex,
-        writeRejection: airlock.writeRejection,
-        writeLogbookEntry: airlock.writeLogbookEntry,
-        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+      _runService(
+        harness,
         say: (line) {
           if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
             caughtUp.complete();
@@ -917,13 +1531,7 @@ void main() {
 
     final answer = await _awaitAnswer(harness, proposedId);
     expect(answer, isNotNull, reason: 'no answer within 2s');
-    expect(
-      decodeOutcome(
-        answer!.result,
-        (json, field) => decodeReadResult(json, field),
-      ),
-      isA<NothingRan>(),
-    );
+    expect(Program.read.outcomeFromJson(answer!.result), isA<NothingRan>());
   });
 
   test('a stale file-driver-stopped, for a run already superseded by a new '
@@ -932,26 +1540,10 @@ void main() {
     await _serving(writer, run: 'run-a');
     final proposedId = await _proposeReadAtRealPlace(writer, 0);
 
-    final entryIndex = EntryIndex();
-    final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-      LogbookClient(harness.socketPath),
-      decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-      entryOn: entryIndex.entryOn,
-    );
     final caughtUp = Completer<void>();
     unawaited(
-      runAirlockService(
-        subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
-        airlock: airlock,
-        driversFor: (_) =>
-            const (files: null, programs: null, web: null, model: null),
-        proposalsEnabled: true,
-        entryIndex: entryIndex,
-        writeRejection: airlock.writeRejection,
-        writeLogbookEntry: airlock.writeLogbookEntry,
-        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
+      _runService(
+        harness,
         say: (line) {
           if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
             caughtUp.complete();
@@ -975,8 +1567,7 @@ void main() {
     final answered = await _awaitAnswer(harness, proposedId);
     expect(answered, isNotNull, reason: 'run-b should have closed this out');
 
-    // A stale stopped for run-a, arriving late, must change nothing —
-    // there is no second answer to write, and no crash either.
+    // A stale stopped for run-a, arriving late, must leave run-b serving.
     await writer.write(
       Kind.parse('file-driver-stopped')!,
       Uint8List.fromList(
@@ -985,128 +1576,98 @@ void main() {
         ),
       ),
     );
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    expect(
-      _entries(harness.journalDir).where((bytes) {
-        final text = utf8.decode(bytes, allowMalformed: true);
-        return text.startsWith('$outcomeOfProposedActionKind\n');
-      }),
-      hasLength(1),
-      reason: 'the stale stopped must not write a second outcome',
+    // A read proposed after it is granted only while run-b still serves;
+    // had the stale stopped ended run-b, it would be answered "no file
+    // driver is serving" with no grant, and this wait would time out.
+    _written(
+      await writer.write(
+        Kind.parse(ActionProposedByAgentLoop.kind)!,
+        utf8.encode(
+          jsonEncode({
+            'program': 'read',
+            'place': [0, 0, 1],
+            'input': 'b.txt',
+          }),
+        ),
+        previous: ObjectId.parse(proposedId.hex),
+      ),
+    );
+    await _awaitValue(
+      () => _grantLines(harness.journalDir).length == 2 ? true : null,
     );
   });
 
-  test(
-    'an allowed model call reads its model-request and model-request-piece '
-    'entries back off the subscription, and the driver gets the joined '
-    'text (regression: both kinds were missing from kindsTheAirlockReads, '
-    'so entryOn always answered "not in the logbook" and every model call '
-    'failed)',
-    () async {
-      final proposedId = await _proposeModelCall(
-        LogbookWriter(harness.socketPath),
-        'hello',
-      );
+  test('an allowed model call reads its model-request and model-request-piece '
+      'entries back off the subscription, and the driver gets the joined '
+      'text (regression: both kinds were missing from kindsTheAirlockReads, '
+      'so entryOn always answered "not in the logbook" and every model call '
+      'failed)', () async {
+    final proposedId = await _proposeModelCall(
+      LogbookWriter(harness.socketPath),
+      'hello',
+    );
 
-      String? systemPromptAsked;
-      String? requestAsked;
-      final fakeModelDriver = _FakeAsksTheModel((system, request) {
-        systemPromptAsked = system;
-        requestAsked = request;
-      });
+    String? systemPromptAsked;
+    String? requestAsked;
+    final fakeModelDriver = _FakeAsksTheModel((system, request) {
+      systemPromptAsked = system;
+      requestAsked = request;
+    });
 
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => Allow.toCallTheModel(
+    final signIn = ModelSignInName.parse('nick-claude-team')!;
+    unawaited(
+      _runService(
+        harness,
+        onModelCall: (_) => GrantModelCall(
           CallGoesAsStartingModel(
             ModelAndSignIn(
-              signIn: ModelSignInName.parse('nick-claude-team')!,
+              signIn: signIn,
               model: ModelName.parse('claude-opus-5-5')!,
             ),
             rules: fakeEntryId(Uint8List.fromList([0])),
           ),
         ),
-        entryOn: entryIndex.entryOn,
-      );
-      unawaited(
-        runAirlockService(
-          // Unlike every other test in this file, this one subscribes by
-          // kindsTheAirlockReads, exactly as bin/airlock_service.dart does
-          // in production: the bug this test guards against only shows up
-          // when the subscription is actually filtered by kind, which a
-          // bare .subscribe() (reading every kind) can never catch.
-          subscribe: () => LogbookReader(
-            harness.readSocketPath!,
-          ).subscribe(kinds: kindsTheAirlockReads),
-          airlock: airlock,
-          driversFor: (_) =>
-              (files: null, programs: null, web: null, model: fakeModelDriver),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-          writeAllowedCallSettingsChoice:
-              airlock.writeAllowedCallSettingsChoice,
-          writeRefusedCallSettingsChoice:
-              airlock.writeRefusedCallSettingsChoice,
-          say: (_) {},
-        ),
-      );
+        modelDriverOf: (asked) => asked == signIn
+            ? ModelDriver.named(DriverName.parse('model-driver')!)
+            : null,
+        driversFor: (_) =>
+            (files: null, programs: null, web: null, model: fakeModelDriver),
+      ),
+    );
 
-      final answer = await _awaitAnswer(harness, proposedId);
-      expect(answer, isNotNull, reason: 'no answer within 2s');
-      final outcome = decodeOutcome(
-        answer!.result,
-        (json, field) => ModelReply.fromJson(json),
-      );
-      expect(
-        outcome,
-        isA<Ran<ModelReply>>(),
-        reason:
-            'entryOn must find the model-request/model-request-piece '
-            'entries, not answer NothingRan("… is not in the logbook") '
-            '(regression). Got: '
-            '${outcome is NothingRan ? outcome.why : outcome}',
-      );
-      expect(systemPromptAsked, 'hello');
-      expect(requestAsked, 'hello');
-    },
-  );
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(answer, isNotNull, reason: 'no answer within 2s');
+    final outcome = Program.askTheModel.outcomeFromJson(answer!.result);
+    expect(
+      outcome,
+      isA<Ran<ModelReply>>(),
+      reason:
+          'entryOn must find the model-request/model-request-piece '
+          'entries, not answer NothingRan("… is not in the logbook") '
+          '(regression). Got: '
+          '${outcome is NothingRan ? outcome.why : outcome}',
+    );
+    expect(systemPromptAsked, 'hello');
+    expect(requestAsked, 'hello');
+  });
 
   test(
     'builds each trajectory\'s drivers from its own suit, not one fixed set',
     () async {
-      final proposedId = await _propose(
+      final proposedId = await _proposeReadAtRealPlace(
         LogbookWriter(harness.socketPath),
+        0,
         suit: 'suit-2',
       );
 
       final seenSuits = <Suit>[];
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-
       unawaited(
-        runAirlockService(
-          subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
-          airlock: airlock,
+        _runService(
+          harness,
           driversFor: (suit) {
             seenSuits.add(suit);
-            return const (files: null, programs: null, web: null, model: null);
+            return _noDrivers(suit);
           },
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-          say: (_) {},
         ),
       );
 
@@ -1116,120 +1677,85 @@ void main() {
     },
   );
 
-  test(
-    'reads the live rules version\'s own WhatMayLeaveThisMachine-equivalent '
-    'grants (webRequestsMayReach), not just the trajectory\'s makeup',
-    () async {
-      final proposedId = await _propose(
-        LogbookWriter(harness.socketPath),
-        rulesVersion: {
-          'format': 'v1',
-          'startingModel': {
-            'signIn': 'nick-claude-team',
-            'model': 'claude-opus-5-5',
-          },
-          'people': <String, Object?>{},
-          'rules': [
-            {
-              'name': 'web-row',
-              'where': 'anywhere',
-              'allows': {
-                'kind': 'makeWebRequests',
-                'grant': {
-                  'to': {
-                    'kind': 'addressesUnder',
-                    'prefix': {
-                      'origin': 'https://smba.trafficmanager.net',
-                      'pathPrefix': '/',
-                    },
+  test('reads a rules-version entry with a web-requests row as rules, never '
+      'skipping it, and still decides a proposal under it', () async {
+    final proposedId = await _proposeReadAtRealPlace(
+      LogbookWriter(harness.socketPath),
+      0,
+      rulesVersion: {
+        'format': 'v1',
+        'startingModel': {
+          'signIn': 'nick-claude-team',
+          'model': 'claude-opus-5-5',
+        },
+        'people': <String, Object?>{},
+        'rules': [
+          {
+            'name': 'web-row',
+            'where': 'anywhere',
+            'allows': {
+              'kind': 'makeWebRequests',
+              'grant': {
+                'to': {
+                  'kind': 'addressesUnder',
+                  'prefix': {
+                    'origin': 'https://smba.trafficmanager.net',
+                    'pathPrefix': '/',
                   },
-                  'goesAs': {'kind': 'signIn', 'signIn': 'cam-teams'},
                 },
+                'goesAs': {'kind': 'signIn', 'signIn': 'cam-teams'},
               },
             },
-          ],
-        },
-      );
+          },
+        ],
+      },
+    );
 
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
+    unawaited(_runService(harness));
 
-      unawaited(
-        runAirlockService(
-          subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
-          airlock: airlock,
-          driversFor: (_) =>
-              const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-          say: (_) {},
-        ),
-      );
-
-      final answer = await _awaitAnswer(harness, proposedId);
-      expect(answer, isNotNull, reason: 'no answer within 2s');
-      final outcome = decodeOutcome(
-        answer!.result,
-        (json, field) => decodeReadResult(json, field),
-      );
-      // Decided and refused for lack of a driver, not fail-closed-rejected
-      // for lack of rules: proves the rules-version entry was read, not
-      // left unseen.
-      expect(outcome, isA<NothingRan>());
-      expect((outcome as NothingRan).why, isNot(contains('no rules or suit')));
-      expect(
-        _skippedEntryLines(harness.journalDir),
-        isEmpty,
-        reason:
-            'the rules-version entry should have read as rules, not skipped',
-      );
-    },
-  );
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(answer, isNotNull, reason: 'no answer within 2s');
+    final outcome = Program.read.outcomeFromJson(answer!.result);
+    // Granted, then not carried out for lack of a file driver: never
+    // fail-closed for lack of rules.
+    expect(outcome, isA<NothingRan>());
+    expect((outcome as NothingRan).why, contains('no file driver is serving'));
+    expect(
+      _skippedEntryLines(harness.journalDir),
+      isEmpty,
+      reason: 'the rules-version entry should have read as rules, not skipped',
+    );
+  });
 
   test(
     'proposalsEnabled: false ignores a proposed entry outright (task 20)',
     () async {
-      final proposedId = await _propose(LogbookWriter(harness.socketPath));
-
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
+      // A real place, so with the gate open this would be decided and
+      // answered: the missing answer is the gate's doing alone.
+      final proposedId = await _proposeReadAtRealPlace(
+        LogbookWriter(harness.socketPath),
+        0,
       );
 
-      unawaited(
-        runAirlockService(
-          subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
-          airlock: airlock,
-          driversFor: (_) =>
-              const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: false,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-          say: (_) {},
-        ),
-      );
-
-      final answer = await _awaitAnswer(
+      await _runOnceAndDrain(
         harness,
-        proposedId,
-        timeout: const Duration(milliseconds: 500),
+        onRead: _grantRead,
+        proposalsEnabled: false,
       );
-      expect(answer, isNull, reason: 'the gate should have refused to act');
+      expect(
+        await _awaitAnswer(
+          harness,
+          proposedId,
+          timeout: const Duration(milliseconds: 100),
+        ),
+        isNull,
+        reason: 'the run has drained, so no answer is late: the gate held',
+      );
+
+      // The same backlog with the gate open is answered, so the place is
+      // real and the gate alone kept it unanswered above.
+      await _runOnceAndDrain(harness, onRead: _grantRead);
+      expect(await _awaitAnswer(harness, proposedId), isNotNull);
     },
   );
 
@@ -1291,17 +1817,10 @@ void main() {
         proposedBody,
         trajectory: trajectoryId,
       );
-      final proposedId = fakeEntryId(proposed.recorded);
-
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-
+      final refusals = <AirlockRefusalOfUndecidedEntry>[];
       unawaited(
-        runAirlockService(
+        _runService(
+          harness,
           subscribe: () => Stream.fromIterable([
             rulesVersion,
             admitted,
@@ -1309,24 +1828,20 @@ void main() {
             proposed,
             const CaughtUp(null),
           ]),
-          airlock: airlock,
-          driversFor: (_) =>
-              const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-          say: (_) {},
+          writeRefusal: _recordInto(refusals),
         ),
       );
 
-      // Fail-closed-rejected (site 1, consider()'s own no-rules branch),
-      // not crash-looped: the proposal still gets an answer.
-      final answer = await _awaitAnswer(harness, proposedId);
-      expect(answer, isNotNull, reason: 'no answer within 2s');
+      // Refused because its trajectory will never have rules, not
+      // crash-looped: the proposal is still answered.
+      await _awaitValue(() => refusals.isEmpty ? null : refusals);
+      expect(
+        refusals.single,
+        AirlockRefusalOfUndecidedEntry.onTrajectoryNeverDecided(
+          proposed.recorded,
+          TrajectoryNeverDecided.admissionUnreadable,
+        ),
+      );
 
       // The unreadable admitted entry itself was logged (site 2), not
       // thrown past.
@@ -1388,15 +1903,10 @@ void main() {
     );
     final proposedId = fakeEntryId(malformedProposed.recorded);
 
-    final entryIndex = EntryIndex();
-    final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-      LogbookClient(harness.socketPath),
-      decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-      entryOn: entryIndex.entryOn,
-    );
-
+    final refusals = <AirlockRefusalOfUndecidedEntry>[];
     unawaited(
-      runAirlockService(
+      _runService(
+        harness,
         subscribe: () => Stream.fromIterable([
           rulesVersion,
           admitted,
@@ -1404,79 +1914,62 @@ void main() {
           malformedProposed,
           const CaughtUp(null),
         ]),
-        airlock: airlock,
-        driversFor: (_) =>
-            const (files: null, programs: null, web: null, model: null),
-        proposalsEnabled: true,
-        entryIndex: entryIndex,
-        writeRejection: airlock.writeRejection,
-        writeLogbookEntry: airlock.writeLogbookEntry,
-        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-        say: (_) {},
+        writeRefusal: _recordInto(refusals),
       ),
     );
 
-    // Fail-closed-rejected, not crash-looped: the proposal still gets an
-    // answer, proving the service survived decoding it.
-    final answer = await _awaitAnswer(harness, proposedId);
-    expect(answer, isNotNull, reason: 'service died on the malformed proposal');
+    // Refused, not crash-looped: the service survived reading it.
+    await _awaitValue(() => refusals.isEmpty ? null : refusals);
+    expect(refusals.single.entry, proposedId);
+    expect(refusals.single.why, isA<NotAProposal>());
   });
 
   test('an outcome-of-proposed-action entry with invalid UTF-8 bytes is '
       'skipped, not crashed: a loop user may write any bytes under its own '
       'kind, and utf8.decode throws on them before '
       'readOutcomeOfProposedAction ever sees the JSON', () async {
-    final malformedResult = _fakeEntry(
-      outcomeOfProposedActionKind,
-      null,
-      Uint8List.fromList([0xFF, 0xFE, 0x00]),
-      trajectory: fakeTrajectoryId(
-        utf8.encode('fake trajectory for malformed result'),
-      ),
+    final trajectory = fakeTrajectoryId(
+      utf8.encode('fake trajectory for malformed result'),
     );
-
+    // Extends the first decision the service reads, so the service finds
+    // the proposal it answers by its chain and goes on to decode the body.
+    Entry? malformedResult;
     final entryIndex = EntryIndex();
-    final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-      LogbookClient(harness.socketPath),
-      decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-      entryOn: entryIndex.entryOn,
-    );
-
+    Object? died;
     unawaited(
-      runAirlockService(
+      _runService(
+        harness,
         subscribe: () async* {
-          yield malformedResult;
-          yield* LogbookReader(harness.readSocketPath!).subscribe();
+          await for (final item in LogbookReader(
+            harness.readSocketPath!,
+          ).subscribe(kinds: kindsTheAirlockReads)) {
+            yield item;
+            if (malformedResult != null) continue;
+            if (item case Entry(:final kind, :final id)
+                when kind == Kind.parse(AirlockDecisionOnAction.kind)) {
+              yield malformedResult = _fakeEntry(
+                outcomeOfProposedActionKind,
+                id,
+                Uint8List.fromList([0xFF, 0xFE, 0x00]),
+                trajectory: trajectory,
+              );
+            }
+          }
         },
-        airlock: airlock,
-        driversFor: (_) =>
-            const (files: null, programs: null, web: null, model: null),
-        proposalsEnabled: true,
         entryIndex: entryIndex,
-        writeRejection: airlock.writeRejection,
-        writeLogbookEntry: airlock.writeLogbookEntry,
-        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-        say: (_) {},
-      ),
+      ).catchError((Object e) => died = e),
     );
 
-    // A well-formed trajectory proposed afterward still gets answered —
-    // proof the invalid-UTF-8 result entry didn't crash the run loop.
-    final proposedId = await _propose(LogbookWriter(harness.socketPath));
-    final answer = await _awaitAnswer(harness, proposedId);
-    expect(answer, isNotNull, reason: 'service died on the malformed result');
+    await _proposeReadAtRealPlace(LogbookWriter(harness.socketPath), 0);
+    await _awaitValue(() => malformedResult);
+    // A moment for the service to read the malformed result after it.
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(died, isNull, reason: 'service died on the malformed result');
 
     // Not indexed with silently-corrupted content: entryIndex still
     // knows this entry's trajectory (so ownership/liveness lookups still
     // work), even though its body couldn't be decoded.
-    expect(
-      entryIndex.trajectoryOf(malformedResult.id),
-      malformedResult.trajectory,
-    );
+    expect(entryIndex.trajectoryOf(malformedResult!.id), trajectory);
   });
 
   test(
@@ -1499,34 +1992,19 @@ void main() {
         ),
       );
 
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-
       // The one fake, malformed entry first, then the real subscription —
       // so a well-formed trajectory proposed afterward through the real
       // writer reaches this same running service, proving it's still
       // alive, not just that it accepted one fake entry.
       unawaited(
-        runAirlockService(
+        _runService(
+          harness,
           subscribe: () async* {
             yield malformedAssigned;
-            yield* LogbookReader(harness.readSocketPath!).subscribe();
+            yield* LogbookReader(
+              harness.readSocketPath!,
+            ).subscribe(kinds: kindsTheAirlockReads);
           },
-          airlock: airlock,
-          driversFor: (_) =>
-              const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-          say: (_) {},
         ),
       );
 
@@ -1534,7 +2012,7 @@ void main() {
       // writer, since this one is well-formed) still gets answered — proof
       // the malformed assigned entry didn't kill the service.
       final writer = LogbookWriter(harness.socketPath);
-      final proposedId = await _propose(writer);
+      final proposedId = await _proposeReadAtRealPlace(writer, 0);
       final answer = await _awaitAnswer(harness, proposedId);
       expect(answer, isNotNull, reason: 'service died after the skip');
 
@@ -1578,37 +2056,21 @@ void main() {
       );
       final trajectoryId = fakeTrajectoryId(admitted.recorded);
 
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-
       final started = Completer<(TrajectoryId, ReplyEndpoint?)>();
       unawaited(
-        runAirlockService(
+        _runService(
+          harness,
           subscribe: () => Stream.fromIterable([
             rulesVersion,
             admitted,
             const CaughtUp(null),
           ]),
-          airlock: airlock,
-          driversFor: (_) =>
-              const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-          say: (_) {},
-          onTrajectoryStarted: (trajectory, at, replyEndpoint) {
-            if (!started.isCompleted) {
-              started.complete((trajectory, replyEndpoint));
-            }
-          },
+          onTrajectoryStarted:
+              (trajectory, at, makeup, admission, replyEndpoint) {
+                if (!started.isCompleted) {
+                  started.complete((trajectory, replyEndpoint));
+                }
+              },
         ),
       );
 
@@ -1628,8 +2090,16 @@ void main() {
     },
   );
 
-  test('passes a Slack replyEndpoint through too, for its own grant to read '
-      '(task 90: no longer narrowed to a web address here)', () async {
+  test('passes a pinned-body-fields replyEndpoint (a Slack channel) through '
+      'too, for its own grant to read, never narrowed to a web '
+      'address', () async {
+    final slackChannel = RepliesWithPinnedBodyFields.at(
+      origin: Origin.parse('https://slack.com')!,
+      path: WebPath.parse('/api/chat.postMessage')!,
+      pinned: PinnedBodyFields.pinning({
+        BodyFieldName.parse('channel')!: 'C1234567',
+      }, textField: BodyFieldName.parse('text')!)!,
+    )!;
     final rulesVersion = _fakeRulesVersionEntry();
     final admittedBody = Uint8List.fromList(
       utf8.encode(
@@ -1640,11 +2110,7 @@ void main() {
           'translatedEvent': {
             'case': 'message-said',
             'addressInExternalSystem': 'fake:address-slack',
-            'replyEndpoint': {
-              'case': 'in-slack-conversation',
-              'origin': 'https://slack.com',
-              'channel': 'C1234567',
-            },
+            'replyEndpoint': encodeReplyEndpoint(slackChannel),
           },
           'startsMission': true,
           'startsTrajectory': true,
@@ -1660,34 +2126,18 @@ void main() {
     );
     final trajectoryId = fakeTrajectoryId(admitted.recorded);
 
-    final entryIndex = EntryIndex();
-    final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-      LogbookClient(harness.socketPath),
-      decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-      entryOn: entryIndex.entryOn,
-    );
-
     final started = Completer<(TrajectoryId, ReplyEndpoint?)>();
     unawaited(
-      runAirlockService(
+      _runService(
+        harness,
         subscribe: () =>
             Stream.fromIterable([rulesVersion, admitted, const CaughtUp(null)]),
-        airlock: airlock,
-        driversFor: (_) =>
-            const (files: null, programs: null, web: null, model: null),
-        proposalsEnabled: true,
-        entryIndex: entryIndex,
-        writeRejection: airlock.writeRejection,
-        writeLogbookEntry: airlock.writeLogbookEntry,
-        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-        say: (_) {},
-        onTrajectoryStarted: (trajectory, at, replyEndpoint) {
-          if (!started.isCompleted) {
-            started.complete((trajectory, replyEndpoint));
-          }
-        },
+        onTrajectoryStarted:
+            (trajectory, at, makeup, admission, replyEndpoint) {
+              if (!started.isCompleted) {
+                started.complete((trajectory, replyEndpoint));
+              }
+            },
       ),
     );
 
@@ -1695,17 +2145,7 @@ void main() {
       const Duration(seconds: 2),
     );
     expect(gotTrajectory, trajectoryId);
-    expect(
-      gotReplyEndpoint,
-      RepliesWithPinnedBodyFields.at(
-        origin: Origin.parse('https://slack.com')!,
-        path: WebPath.parse('/api/chat.postMessage')!,
-        pinned: PinnedBodyFields.of(
-          {'channel': 'C1234567'},
-          mustBeAbsent: const {'thread_ts'},
-        )!,
-      ),
-    );
+    expect(gotReplyEndpoint, slackChannel);
   });
 
   test('a proposal arriving before its trajectory has rules or suit is held, '
@@ -1754,7 +2194,13 @@ void main() {
     );
 
     final proposedBody = Uint8List.fromList(
-      utf8.encode(jsonEncode({'program': 'read', 'place': 1, 'input': ''})),
+      utf8.encode(
+        jsonEncode({
+          'program': 'read',
+          'place': [0, 0, 0],
+          'input': 'a.txt',
+        }),
+      ),
     );
     final proposed = _fakeEntry(
       ActionProposedByAgentLoop.kind,
@@ -1764,15 +2210,16 @@ void main() {
     );
     final proposedId = fakeEntryId(proposed.recorded);
 
-    final entryIndex = EntryIndex();
-    final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-      LogbookClient(harness.socketPath),
-      decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-      entryOn: entryIndex.entryOn,
-    );
+    // Stored in the order the logbook needs, then handed to the service
+    // in the order this test is about.
+    final writer = LogbookWriter(harness.socketPath);
+    for (final entry in [rulesVersion, admitted, assigned, proposed]) {
+      await _store(writer, entry);
+    }
 
     unawaited(
-      runAirlockService(
+      _runService(
+        harness,
         // The suit arrives, then the proposal — with no rules at all yet.
         // The pre-task-55 behaviour (consider()'s no-rules branch
         // refusing immediately) would answer this Refused right here,
@@ -1786,17 +2233,6 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 300));
           yield admitted;
         },
-        airlock: airlock,
-        driversFor: (_) =>
-            const (files: null, programs: null, web: null, model: null),
-        proposalsEnabled: true,
-        entryIndex: entryIndex,
-        writeRejection: airlock.writeRejection,
-        writeLogbookEntry: airlock.writeLogbookEntry,
-        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-        say: (_) {},
       ),
     );
 
@@ -1809,15 +2245,11 @@ void main() {
 
     final answer = await _awaitAnswer(harness, proposedId);
     expect(answer, isNotNull, reason: 'no answer after rules arrived late');
-    final outcome = decodeOutcome(
-      answer!.result,
-      (json, field) => decodeReadResult(json, field),
-    );
-    // Decided for real (refused only for lack of a driver), not the
-    // fail-closed "no rules or suit" rejection the old behaviour would
-    // have already sent before the admitted entry arrived.
+    final outcome = Program.read.outcomeFromJson(answer!.result);
+    // Decided for real, then not carried out for lack of a file driver:
+    // never refused for having no rules or suit.
     expect(outcome, isA<NothingRan>());
-    expect((outcome as NothingRan).why, isNot(contains('no rules or suit')));
+    expect((outcome as NothingRan).why, contains('no file driver is serving'));
   });
 
   test('a trajectory that closes before it ever got rules or suit refuses '
@@ -1852,8 +2284,6 @@ void main() {
       ),
       trajectory: trajectoryId,
     );
-    final proposedId = fakeEntryId(proposed.recorded);
-
     final closed = _fakeEntry(
       'trajectory-closed',
       null,
@@ -1871,15 +2301,12 @@ void main() {
       ),
     );
 
-    final entryIndex = EntryIndex();
-    final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-      LogbookClient(harness.socketPath),
-      decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-      entryOn: entryIndex.entryOn,
-    );
-
+    // A trajectory that was never admitted can't be stored, so the
+    // refusal is recorded here rather than written.
+    final refusals = <AirlockRefusalOfUndecidedEntry>[];
     unawaited(
-      runAirlockService(
+      _runService(
+        harness,
         // No admitted entry ever arrives for this trajectory: its suit
         // is known, its rules never are, and then it closes.
         subscribe: () async* {
@@ -1889,611 +2316,589 @@ void main() {
           await Future<void>.delayed(const Duration(milliseconds: 150));
           yield closed;
         },
-        airlock: airlock,
-        driversFor: (_) =>
-            const (files: null, programs: null, web: null, model: null),
-        proposalsEnabled: true,
-        entryIndex: entryIndex,
-        writeRejection: airlock.writeRejection,
-        writeLogbookEntry: airlock.writeLogbookEntry,
-        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-        say: (_) {},
+        writeRefusal: _recordInto(refusals),
       ),
     );
 
-    final early = await _awaitAnswer(
-      harness,
-      proposedId,
-      timeout: const Duration(milliseconds: 80),
-    );
-    expect(early, isNull, reason: 'held, not yet answered before closure');
+    await Future<void>.delayed(const Duration(milliseconds: 80));
+    expect(refusals, isEmpty, reason: 'held, not yet refused before closure');
 
-    final answer = await _awaitAnswer(harness, proposedId);
-    expect(answer, isNotNull, reason: 'no answer after the trajectory closed');
-    final outcome = decodeOutcome(
-      answer!.result,
-      (json, field) => decodeReadResult(json, field),
+    await _awaitValue(() => refusals.isEmpty ? null : refusals);
+    expect(
+      refusals.single,
+      AirlockRefusalOfUndecidedEntry.onTrajectoryNeverDecided(
+        proposed.recorded,
+        TrajectoryNeverDecided.closedBeforeRulesAndSuit,
+      ),
     );
-    expect(outcome, isA<NothingRan>());
-    expect((outcome as NothingRan).why, contains('closed'));
   });
 
-  test(
-    'a call-settings-chosen entry a MayChooseCallSettings row covers is '
-    'allowed: written as an airlock-allowed-call-settings-choice entry '
-    'naming the row/person/rules/settings, and onCallSettingsChosen '
-    'fires with the trajectory and the same decision',
-    () async {
-      final writer = LogbookWriter(harness.socketPath);
-      const seed = 'cs-allowed-event';
-      final (trajectoryId, _) = await _admitAndAssign(
-        writer,
-        rulesVersion: _rulesVersionWithChooseCallSettingsRow(),
-        seed: seed,
-      );
-      await writer.write(
-        Kind.parse('call-settings-chosen')!,
-        Uint8List.fromList(
-          utf8.encode(
-            jsonEncode(
-              _fakeCallSettingsChosenBody(
-                event: ObjectId.of(utf8.encode(seed)).hex,
-              ),
-            ),
-          ),
-        ),
-      );
-
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-
-      TrajectoryId? firedTrajectory;
-      CallChoiceDecision? firedDecision;
-      unawaited(
-        runAirlockService(
-          subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
-          airlock: airlock,
-          driversFor: (_) =>
-              const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-          onCallSettingsChosen: (trajectory, decision) {
-            firedTrajectory = trajectory;
-            firedDecision = decision;
-          },
-          say: (_) {},
-        ),
-      );
-
-      final written = await _awaitValue(() {
-        final entries = _entriesOfKind(
-          harness.journalDir,
-          AirlockAllowedCallSettingsChoice.kind,
-        );
-        return entries.isEmpty ? null : entries.single;
-      });
-      final allowed = AirlockAllowedCallSettingsChoice.fromJson(written);
-      expect(allowed.trajectoryId, trajectoryId);
-      expect(allowed.chooser, ActorId.parse(_callSettingsChooser));
-      expect(allowed.person, PersonName.parse(_callSettingsPerson));
-      expect(allowed.row, RuleName.parse('nick-may-choose'));
-      expect(allowed.settings.signIn, ModelSignInName.parse('nick-claude-team'));
-      expect(allowed.settings.model, ModelName.parse('claude-opus-5-5'));
-      expect(allowed.effortChosen, Effort.medium);
-      expect(
-        _entriesOfKind(
-          harness.journalDir,
-          AirlockRefusedCallSettingsChoice.kind,
-        ),
-        isEmpty,
-      );
-
-      await _awaitValue(() => firedTrajectory);
-      expect(firedTrajectory, trajectoryId);
-      expect(firedDecision!.allowed.row, RuleName.parse('nick-may-choose'));
-    },
-  );
-
-  test(
-    'a call-settings-chosen entry whose chooser resolves to no one on the '
-    'rules version\'s people list is refused as ChooserIsOnNoList, writes '
-    'no allowed choice, and never fires onCallSettingsChosen',
-    () async {
-      final writer = LogbookWriter(harness.socketPath);
-      const seed = 'cs-no-list-event';
-      final (trajectoryId, _) = await _admitAndAssign(
-        writer,
-        rulesVersion: _rulesVersionWithChooseCallSettingsRow(),
-        seed: seed,
-      );
-      await writer.write(
-        Kind.parse('call-settings-chosen')!,
-        Uint8List.fromList(
-          utf8.encode(
-            jsonEncode(
-              _fakeCallSettingsChosenBody(
-                event: ObjectId.of(utf8.encode(seed)).hex,
-                chooser: 'teams:unknown-account',
-              ),
-            ),
-          ),
-        ),
-      );
-
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-
-      var onCallSettingsChosenCalled = false;
-      unawaited(
-        runAirlockService(
-          subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
-          airlock: airlock,
-          driversFor: (_) =>
-              const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-          onCallSettingsChosen: (trajectory, decision) {
-            onCallSettingsChosenCalled = true;
-          },
-          say: (_) {},
-        ),
-      );
-
-      final written = await _awaitValue(() {
-        final entries = _entriesOfKind(
-          harness.journalDir,
-          AirlockRefusedCallSettingsChoice.kind,
-        );
-        return entries.isEmpty ? null : entries.single;
-      });
-      final refused = AirlockRefusedCallSettingsChoice.fromJson(written);
-      expect(refused.trajectoryId, trajectoryId);
-      expect(refused.chooser, ActorId.parse('teams:unknown-account'));
-      expect(refused.reason, isA<ChooserIsOnNoList>());
-      expect(
-        _entriesOfKind(
-          harness.journalDir,
-          AirlockAllowedCallSettingsChoice.kind,
-        ),
-        isEmpty,
-      );
-      expect(onCallSettingsChosenCalled, isFalse);
-    },
-  );
-
-  test(
-    'a call-settings-chosen entry whose chooser is on the people list, but '
-    'whose rules version has no row covering the settings, is refused as '
-    'NoRowLetsPersonChoose',
-    () async {
-      final writer = LogbookWriter(harness.socketPath);
-      const seed = 'cs-no-row-event';
-      final (trajectoryId, _) = await _admitAndAssign(
-        writer,
-        rulesVersion: _rulesVersionWithPersonButNoRow,
-        seed: seed,
-      );
-      await writer.write(
-        Kind.parse('call-settings-chosen')!,
-        Uint8List.fromList(
-          utf8.encode(
-            jsonEncode(
-              _fakeCallSettingsChosenBody(
-                event: ObjectId.of(utf8.encode(seed)).hex,
-              ),
-            ),
-          ),
-        ),
-      );
-
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-
-      unawaited(
-        runAirlockService(
-          subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
-          airlock: airlock,
-          driversFor: (_) =>
-              const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-          say: (_) {},
-        ),
-      );
-
-      final written = await _awaitValue(() {
-        final entries = _entriesOfKind(
-          harness.journalDir,
-          AirlockRefusedCallSettingsChoice.kind,
-        );
-        return entries.isEmpty ? null : entries.single;
-      });
-      final refused = AirlockRefusedCallSettingsChoice.fromJson(written);
-      expect(refused.trajectoryId, trajectoryId);
-      expect(refused.reason, isA<NoRowLetsPersonChoose>());
-      expect(
-        (refused.reason as NoRowLetsPersonChoose).person,
-        PersonName.parse(_callSettingsPerson),
-      );
-      expect(
-        _entriesOfKind(
-          harness.journalDir,
-          AirlockAllowedCallSettingsChoice.kind,
-        ),
-        isEmpty,
-      );
-    },
-  );
-
-  test(
-    'a call-settings-chosen entry read before any rules-version is '
-    'refused as NoRulesEntry — the one judging branch that never calls '
-    'choiceUnderRules at all, since there is no rules version to judge '
-    'against',
-    () async {
-      const seed = 'cs-norules-event';
-      final admittedBody = Uint8List.fromList(
+  test('a call-settings-chosen entry a MayChooseCallSettings row covers is '
+      'allowed: written as an airlock-allowed-call-settings-choice entry '
+      'naming the row/person/rules/settings, and onCallSettingsChosen '
+      'fires with the trajectory and the same decision', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    const seed = 'cs-allowed-event';
+    final (trajectoryId, _) = await _admitAndAssign(
+      writer,
+      rulesVersion: _rulesVersionWithChooseCallSettingsRow(),
+      seed: seed,
+    );
+    await writer.write(
+      Kind.parse('call-settings-chosen')!,
+      Uint8List.fromList(
         utf8.encode(
-          jsonEncode({
-            'decisionFormat': 2,
-            'event': ObjectId.of(utf8.encode(seed)).hex,
-            'by': 'rules',
-            'translatedEvent': {
-              'case': 'message-said',
-              'addressInExternalSystem': 'fake:address-norules',
-            },
-            'startsMission': true,
-            'startsTrajectory': true,
-            'trajectoryMakeup': _makeupJson,
-            'startsTurn': true,
-          }),
+          jsonEncode(
+            _fakeCallSettingsChosenBody(
+              event: ObjectId.of(utf8.encode(seed)).hex,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    TrajectoryId? firedTrajectory;
+    CallChoiceDecision? firedDecision;
+    unawaited(
+      _runService(
+        harness,
+        onCallSettingsChosen: (trajectory, decision) {
+          firedTrajectory = trajectory;
+          firedDecision = decision;
+        },
+      ),
+    );
+
+    final written = await _awaitValue(() {
+      final entries = _entriesOfKind(
+        harness.journalDir,
+        AirlockAllowedCallSettingsChoice.kind,
+      );
+      return entries.isEmpty ? null : entries.single;
+    });
+    final allowed = AirlockAllowedCallSettingsChoice.fromJson(written);
+    expect(allowed.trajectoryId, trajectoryId);
+    expect(allowed.chooser, ActorId.parse(_callSettingsChooser));
+    expect(allowed.person, PersonName.parse(_callSettingsPerson));
+    expect(allowed.row, RuleName.parse('nick-may-choose'));
+    expect(allowed.settings.signIn, ModelSignInName.parse('nick-claude-team'));
+    expect(allowed.settings.model, ModelName.parse('claude-opus-5-5'));
+    expect(allowed.effortChosen, Effort.medium);
+    expect(
+      _entriesOfKind(harness.journalDir, AirlockRefusedCallSettingsChoice.kind),
+      isEmpty,
+    );
+
+    await _awaitValue(() => firedTrajectory);
+    expect(firedTrajectory, trajectoryId);
+    expect(firedDecision!.allowed.row, RuleName.parse('nick-may-choose'));
+  });
+
+  test('a call-settings-chosen entry whose chooser resolves to no one on the '
+      'rules version\'s people list is refused as ChooserIsOnNoList, writes '
+      'no allowed choice, and never fires onCallSettingsChosen', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    const seed = 'cs-no-list-event';
+    final (trajectoryId, _) = await _admitAndAssign(
+      writer,
+      rulesVersion: _rulesVersionWithChooseCallSettingsRow(),
+      seed: seed,
+    );
+    await writer.write(
+      Kind.parse('call-settings-chosen')!,
+      Uint8List.fromList(
+        utf8.encode(
+          jsonEncode(
+            _fakeCallSettingsChosenBody(
+              event: ObjectId.of(utf8.encode(seed)).hex,
+              chooser: 'teams:unknown-account',
+            ),
+          ),
+        ),
+      ),
+    );
+
+    var onCallSettingsChosenCalled = false;
+    unawaited(
+      _runService(
+        harness,
+        onCallSettingsChosen: (trajectory, decision) {
+          onCallSettingsChosenCalled = true;
+        },
+      ),
+    );
+
+    final written = await _awaitValue(() {
+      final entries = _entriesOfKind(
+        harness.journalDir,
+        AirlockRefusedCallSettingsChoice.kind,
+      );
+      return entries.isEmpty ? null : entries.single;
+    });
+    final refused = AirlockRefusedCallSettingsChoice.fromJson(written);
+    expect(refused.trajectoryId, trajectoryId);
+    expect(refused.chooser, ActorId.parse('teams:unknown-account'));
+    expect(refused.reason, isA<ChooserIsOnNoList>());
+    expect(
+      _entriesOfKind(harness.journalDir, AirlockAllowedCallSettingsChoice.kind),
+      isEmpty,
+    );
+    expect(onCallSettingsChosenCalled, isFalse);
+  });
+
+  test('a call-settings-chosen entry whose chooser is on the people list, but '
+      'whose rules version has no row covering the settings, is refused as '
+      'NoRowLetsPersonChoose', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    const seed = 'cs-no-row-event';
+    final (trajectoryId, _) = await _admitAndAssign(
+      writer,
+      rulesVersion: _rulesVersionWithPersonButNoRow,
+      seed: seed,
+    );
+    await writer.write(
+      Kind.parse('call-settings-chosen')!,
+      Uint8List.fromList(
+        utf8.encode(
+          jsonEncode(
+            _fakeCallSettingsChosenBody(
+              event: ObjectId.of(utf8.encode(seed)).hex,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    unawaited(_runService(harness));
+
+    final written = await _awaitValue(() {
+      final entries = _entriesOfKind(
+        harness.journalDir,
+        AirlockRefusedCallSettingsChoice.kind,
+      );
+      return entries.isEmpty ? null : entries.single;
+    });
+    final refused = AirlockRefusedCallSettingsChoice.fromJson(written);
+    expect(refused.trajectoryId, trajectoryId);
+    expect(refused.reason, isA<NoRowLetsPersonChoose>());
+    expect(
+      (refused.reason as NoRowLetsPersonChoose).person,
+      PersonName.parse(_callSettingsPerson),
+    );
+    expect(
+      _entriesOfKind(harness.journalDir, AirlockAllowedCallSettingsChoice.kind),
+      isEmpty,
+    );
+  });
+
+  test('a call-settings-chosen entry read before any rules-version is '
+      'refused as NoRulesEntry — the one judging branch that never calls '
+      'choiceUnderRules at all, since there is no rules version to judge '
+      'against', () async {
+    const seed = 'cs-norules-event';
+    final admittedBody = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'decisionFormat': 2,
+          'event': ObjectId.of(utf8.encode(seed)).hex,
+          'by': 'rules',
+          'translatedEvent': {
+            'case': 'message-said',
+            'addressInExternalSystem': 'fake:address-norules',
+          },
+          'startsMission': true,
+          'startsTrajectory': true,
+          'trajectoryMakeup': _makeupJson,
+          'startsTurn': true,
+        }),
+      ),
+    );
+    final admitted = _fakeEntry(
+      'event-admitted-to-mission',
+      null,
+      admittedBody,
+    );
+    final trajectoryId = fakeTrajectoryId(admitted.recorded);
+
+    final assignedBody = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'trajectory': trajectoryId.hex,
+          'mission': fakeMissionId(admitted.recorded).hex,
+          'loopUser': 'loop-1',
+          'suit': 'suit-1',
+        }),
+      ),
+    );
+    final assigned = _fakeEntry(
+      'users-assigned-to-trajectory',
+      null,
+      assignedBody,
+      trajectory: trajectoryId,
+    );
+
+    final choice = _fakeEntry(
+      'call-settings-chosen',
+      null,
+      Uint8List.fromList(
+        utf8.encode(
+          jsonEncode(
+            _fakeCallSettingsChosenBody(
+              event: ObjectId.of(utf8.encode(seed)).hex,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    unawaited(
+      _runService(
+        harness,
+        subscribe: () => Stream.fromIterable([
+          admitted,
+          assigned,
+          choice,
+          const CaughtUp(null),
+        ]),
+      ),
+    );
+
+    final written = await _awaitValue(() {
+      final entries = _entriesOfKind(
+        harness.journalDir,
+        AirlockRefusedCallSettingsChoice.kind,
+      );
+      return entries.isEmpty ? null : entries.single;
+    });
+    final refused = AirlockRefusedCallSettingsChoice.fromJson(written);
+    expect(refused.trajectoryId, trajectoryId);
+    expect(refused.reason, isA<NoRulesEntry>());
+  });
+
+  for (final live in [false, true]) {
+    test('a call-settings-chosen entry written before its event\'s admission '
+        'is held, and judged once the admission arrives '
+        '(${live ? 'live' : 'in the backlog'})', () async {
+      final writer = LogbookWriter(harness.socketPath);
+      const seed = 'cs-admitted-after-choice';
+      Future<void> writeChoice() => writer.write(
+        Kind.parse('call-settings-chosen')!,
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode(
+              _fakeCallSettingsChosenBody(
+                event: ObjectId.of(utf8.encode(seed)).hex,
+              ),
+            ),
+          ),
         ),
       );
-      final admitted = _fakeEntry(
-        'event-admitted-to-mission',
-        null,
-        admittedBody,
+      final said = <String>[];
+      if (live) {
+        final caughtUp = Completer<void>();
+        unawaited(
+          _runService(
+            harness,
+            say: (line) {
+              said.add(line);
+              if (line.contains('airlock service: live') &&
+                  !caughtUp.isCompleted) {
+                caughtUp.complete();
+              }
+            },
+          ),
+        );
+        await caughtUp.future;
+        await writeChoice();
+        await _awaitValue(
+          () => said.any((line) => line.contains('held until it has one'))
+              ? true
+              : null,
+        );
+      } else {
+        await writeChoice();
+      }
+      final (trajectoryId, _) = await _admitAndAssign(
+        writer,
+        rulesVersion: _rulesVersionWithChooseCallSettingsRow(),
+        seed: seed,
       );
-      final trajectoryId = fakeTrajectoryId(admitted.recorded);
+      if (!live) unawaited(_runService(harness, say: said.add));
 
-      final assignedBody = Uint8List.fromList(
+      final written = await _awaitValue(() {
+        final entries = _entriesOfKind(
+          harness.journalDir,
+          AirlockAllowedCallSettingsChoice.kind,
+        );
+        return entries.isEmpty ? null : entries.single;
+      });
+      expect(
+        AirlockAllowedCallSettingsChoice.fromJson(written).trajectoryId,
+        trajectoryId,
+      );
+      expect(said, anyElement(contains('held until it has one')));
+    });
+  }
+
+  test('a call-settings-chosen entry whose judgment is later in the backlog '
+      '(the shape a restart reads) is never judged again — a fabricated '
+      'judgment pins the rebuild itself, rather than relying on the '
+      'write\'s own content-addressing to mask a re-judge', () async {
+    final rulesVersion = _fakeEntry(
+      'rules-version',
+      null,
+      Uint8List.fromList(
+        utf8.encode(jsonEncode(_rulesVersionWithChooseCallSettingsRow())),
+      ),
+    );
+    const seed = 'cs-twice-event';
+    final admittedBody = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'decisionFormat': 2,
+          'event': ObjectId.of(utf8.encode(seed)).hex,
+          'by': 'rules',
+          'translatedEvent': {
+            'case': 'message-said',
+            'addressInExternalSystem': 'fake:address-twice',
+          },
+          'startsMission': true,
+          'startsTrajectory': true,
+          'trajectoryMakeup': _makeupJson,
+          'startsTurn': true,
+        }),
+      ),
+    );
+    final admitted = _fakeEntry(
+      'event-admitted-to-mission',
+      null,
+      admittedBody,
+    );
+    final trajectoryId = fakeTrajectoryId(admitted.recorded);
+
+    final assignedBody = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'trajectory': trajectoryId.hex,
+          'mission': fakeMissionId(admitted.recorded).hex,
+          'loopUser': 'loop-1',
+          'suit': 'suit-1',
+        }),
+      ),
+    );
+    final assigned = _fakeEntry(
+      'users-assigned-to-trajectory',
+      null,
+      assignedBody,
+      trajectory: trajectoryId,
+    );
+
+    final choice = _fakeEntry(
+      'call-settings-chosen',
+      null,
+      Uint8List.fromList(
+        utf8.encode(
+          jsonEncode(
+            _fakeCallSettingsChosenBody(
+              event: ObjectId.of(utf8.encode(seed)).hex,
+            ),
+          ),
+        ),
+      ),
+    );
+    final choiceEntryId = EntryId.parse(choice.id.hex)!;
+
+    // A fabricated echo of the decision [choice] would get, naming
+    // [choiceEntryId]: not what this run's own judging actually writes
+    // (this test never inspects that), but exactly the shape
+    // judgedChoices rebuilds from — a prior run's own decision, already
+    // in the backlog, read back before the duplicate [choice] below.
+    final echoAllowed = _fakeEntry(
+      AirlockAllowedCallSettingsChoice.kind,
+      null,
+      Uint8List.fromList(
         utf8.encode(
           jsonEncode({
             'trajectory': trajectoryId.hex,
-            'mission': fakeMissionId(admitted.recorded).hex,
-            'loopUser': 'loop-1',
-            'suit': 'suit-1',
+            'choice': choiceEntryId.hex,
+            'chooser': _callSettingsChooser,
+            'person': _callSettingsPerson,
+            'row': 'nick-may-choose',
+            'rules': fakeEntryId(utf8.encode('fake rules version')).hex,
+            'settings': {
+              'signIn': 'nick-claude-team',
+              'model': 'claude-opus-5-5',
+            },
+            'effortChosen': 'medium',
+          }),
+        ),
+      ),
+    );
+
+    final sayLines = <String>[];
+    unawaited(
+      _runService(
+        harness,
+        // [echoAllowed] stands for a prior run's judgment of [choice],
+        // after it in logbook order, as a restart reads it. [choice]
+        // arriving again live, after the backlog, is skipped too.
+        subscribe: () => Stream.fromIterable([
+          rulesVersion,
+          admitted,
+          assigned,
+          choice,
+          echoAllowed,
+          const CaughtUp(null),
+          choice,
+        ]),
+        say: sayLines.add,
+      ),
+    );
+
+    await _awaitValue(
+      () => sayLines.where((l) => l.contains('already judged')).length == 2
+          ? true
+          : null,
+    );
+    // A moment for a buggy re-judge to land before asserting there
+    // wasn't one.
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(
+      _entriesOfKind(harness.journalDir, AirlockAllowedCallSettingsChoice.kind),
+      isEmpty,
+      reason:
+          'the backlog already holds a judgment of this choice, so this '
+          'run judges it neither from the backlog nor live',
+    );
+  });
+
+  test('an unreadable rules version withdraws the one before it', () async {
+    final seen = <RulesVersion?>[];
+    unawaited(
+      _runService(
+        harness,
+        subscribe: () => Stream.fromIterable([
+          _fakeEntry(
+            'rules-version',
+            null,
+            utf8.encode(jsonEncode(_rulesVersionWithChooseCallSettingsRow())),
+          ),
+          _fakeEntry('rules-version', null, utf8.encode('{"not": "rules"}')),
+          const CaughtUp(null),
+        ]),
+        onRulesVersion: seen.add,
+      ),
+    );
+
+    await _awaitValue(() => seen.length == 2 ? seen : null);
+    expect(seen.first, isNotNull);
+    expect(
+      seen.last,
+      isNull,
+      reason: 'a version that cannot be read may be a withdrawal',
+    );
+  });
+
+  test('an older choice judged after a newer one was allowed does not '
+      'displace it', () async {
+    const seed = 'cs-order-event';
+    final admitted = _fakeEntry(
+      'event-admitted-to-mission',
+      null,
+      utf8.encode(
+        jsonEncode({
+          'decisionFormat': 2,
+          'event': ObjectId.of(utf8.encode(seed)).hex,
+          'by': 'rules',
+          'translatedEvent': {
+            'case': 'message-said',
+            'addressInExternalSystem': 'fake:address-order',
+          },
+          'startsMission': true,
+          'startsTrajectory': true,
+          'trajectoryMakeup': _makeupJson,
+          'startsTurn': true,
+        }),
+      ),
+    );
+    final trajectoryId = fakeTrajectoryId(admitted.recorded);
+    Entry choice(String effort) {
+      final body = _fakeCallSettingsChosenBody(
+        event: ObjectId.of(utf8.encode(seed)).hex,
+      );
+      return _fakeEntry(
+        'call-settings-chosen',
+        null,
+        utf8.encode(
+          jsonEncode({
+            ...body,
+            'settings': {
+              'signIn': 'nick-claude-team',
+              'model': 'claude-opus-5-5',
+              'effort': effort,
+            },
           }),
         ),
       );
-      final assigned = _fakeEntry(
-        'users-assigned-to-trajectory',
-        null,
-        assignedBody,
-        trajectory: trajectoryId,
-      );
+    }
 
-      final choice = _fakeEntry(
-        'call-settings-chosen',
-        null,
-        Uint8List.fromList(
-          utf8.encode(
-            jsonEncode(
-              _fakeCallSettingsChosenBody(
-                event: ObjectId.of(utf8.encode(seed)).hex,
-              ),
-            ),
-          ),
-        ),
-      );
-
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-
-      unawaited(
-        runAirlockService(
-          subscribe: () => Stream.fromIterable([
-            admitted,
-            assigned,
-            choice,
-            const CaughtUp(null),
-          ]),
-          airlock: airlock,
-          driversFor: (_) =>
-              const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-          say: (_) {},
-        ),
-      );
-
-      final written = await _awaitValue(() {
-        final entries = _entriesOfKind(
-          harness.journalDir,
-          AirlockRefusedCallSettingsChoice.kind,
-        );
-        return entries.isEmpty ? null : entries.single;
-      });
-      final refused = AirlockRefusedCallSettingsChoice.fromJson(written);
-      expect(refused.trajectoryId, trajectoryId);
-      expect(refused.reason, isA<NoRulesEntry>());
-    },
-  );
-
-  test(
-    'a call-settings-chosen entry naming an event with no admission on '
-    'record is skipped and logged, never judged, since the trajectory it '
-    'is for can\'t be found',
-    () async {
-      final writer = LogbookWriter(harness.socketPath);
-      await _admitAndAssign(
-        writer,
-        rulesVersion: _rulesVersionWithChooseCallSettingsRow(),
-        seed: 'cs-unrelated-admission',
-      );
-      await writer.write(
-        Kind.parse('call-settings-chosen')!,
-        Uint8List.fromList(
-          utf8.encode(
-            jsonEncode(
-              _fakeCallSettingsChosenBody(
-                event: ObjectId.of(utf8.encode('cs-never-admitted')).hex,
-              ),
-            ),
-          ),
-        ),
-      );
-
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-
-      unawaited(
-        runAirlockService(
-          subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
-          airlock: airlock,
-          driversFor: (_) =>
-              const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-          say: (_) {},
-        ),
-      );
-
-      await _awaitValue(() {
-        final lines = _skippedEntryLines(harness.journalDir);
-        return lines.isEmpty ? null : lines;
-      });
-      expect(
-        _entriesOfKind(
-          harness.journalDir,
-          AirlockAllowedCallSettingsChoice.kind,
-        ),
-        isEmpty,
-      );
-      expect(
-        _entriesOfKind(
-          harness.journalDir,
-          AirlockRefusedCallSettingsChoice.kind,
-        ),
-        isEmpty,
-      );
-    },
-  );
-
-  test(
-    'a call-settings-chosen entry read again after its own '
-    'airlock-allowed-call-settings-choice entry has already rebuilt '
-    'judgedChoices (the backlog shape a restart reads) is skipped, not '
-    're-judged — a fabricated echo entry pins the rebuild itself, rather '
-    'than relying on the write\'s own content-addressing to mask a '
-    're-judge that still happened',
-    () async {
-      final rulesVersion = _fakeEntry(
-        'rules-version',
-        null,
-        Uint8List.fromList(
+    final older = choice('low');
+    final newer = choice('high');
+    final newerJudged = _fakeEntry(
+      AirlockAllowedCallSettingsChoice.kind,
+      null,
+      utf8.encode(
+        jsonEncode({
+          'trajectory': trajectoryId.hex,
+          'choice': newer.id.hex,
+          'chooser': _callSettingsChooser,
+          'person': _callSettingsPerson,
+          'row': 'nick-may-choose',
+          'rules': fakeEntryId(utf8.encode('fake rules version')).hex,
+          'settings': {
+            'signIn': 'nick-claude-team',
+            'model': 'claude-opus-5-5',
+          },
+          'effortChosen': 'high',
+        }),
+      ),
+    );
+    final noted = <EntryId>[];
+    // The stream ends after CaughtUp, so the service returns once it has
+    // acted on all of it.
+    await _runService(
+      harness,
+      subscribe: () => Stream.fromIterable([
+        _fakeEntry(
+          'rules-version',
+          null,
           utf8.encode(jsonEncode(_rulesVersionWithChooseCallSettingsRow())),
         ),
-      );
-      const seed = 'cs-twice-event';
-      final admittedBody = Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({
-            'decisionFormat': 2,
-            'event': ObjectId.of(utf8.encode(seed)).hex,
-            'by': 'rules',
-            'translatedEvent': {
-              'case': 'message-said',
-              'addressInExternalSystem': 'fake:address-twice',
-            },
-            'startsMission': true,
-            'startsTrajectory': true,
-            'trajectoryMakeup': _makeupJson,
-            'startsTurn': true,
-          }),
-        ),
-      );
-      final admitted = _fakeEntry(
-        'event-admitted-to-mission',
-        null,
-        admittedBody,
-      );
-      final trajectoryId = fakeTrajectoryId(admitted.recorded);
+        admitted,
+        older,
+        newer,
+        newerJudged,
+        const CaughtUp(null),
+      ]),
+      onCallSettingsChosen: (_, decision) =>
+          noted.add(decision.allowed.choice),
+    );
 
-      final assignedBody = Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({
-            'trajectory': trajectoryId.hex,
-            'mission': fakeMissionId(admitted.recorded).hex,
-            'loopUser': 'loop-1',
-            'suit': 'suit-1',
-          }),
-        ),
-      );
-      final assigned = _fakeEntry(
-        'users-assigned-to-trajectory',
-        null,
-        assignedBody,
-        trajectory: trajectoryId,
-      );
-
-      final choice = _fakeEntry(
-        'call-settings-chosen',
-        null,
-        Uint8List.fromList(
-          utf8.encode(
-            jsonEncode(
-              _fakeCallSettingsChosenBody(
-                event: ObjectId.of(utf8.encode(seed)).hex,
-              ),
-            ),
-          ),
-        ),
-      );
-      final choiceEntryId = EntryId.parse(choice.id.hex)!;
-
-      // A fabricated echo of the decision [choice] would get, naming
-      // [choiceEntryId]: not what this run's own judging actually writes
-      // (this test never inspects that), but exactly the shape
-      // judgedChoices rebuilds from — a prior run's own decision, already
-      // in the backlog, read back before the duplicate [choice] below.
-      final echoAllowed = _fakeEntry(
-        AirlockAllowedCallSettingsChoice.kind,
-        null,
-        Uint8List.fromList(
-          utf8.encode(
-            jsonEncode({
-              'trajectory': trajectoryId.hex,
-              'choice': choiceEntryId.hex,
-              'chooser': _callSettingsChooser,
-              'person': _callSettingsPerson,
-              'row': 'nick-may-choose',
-              'rules': fakeEntryId(utf8.encode('fake rules version')).hex,
-              'settings': {
-                'signIn': 'nick-claude-team',
-                'model': 'claude-opus-5-5',
-              },
-              'effortChosen': 'medium',
-            }),
-          ),
-        ),
-      );
-
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-
-      final sayLines = <String>[];
-      unawaited(
-        runAirlockService(
-          // [choice] judged for real once, writing its own real allowed
-          // entry; [echoAllowed] then rebuilds judgedChoices with
-          // [choiceEntryId] in it (exactly as reading a prior run's own
-          // decision off the backlog would); [choice] arriving again
-          // after that must be skipped, not re-judged.
-          subscribe: () => Stream.fromIterable([
-            rulesVersion,
-            admitted,
-            assigned,
-            choice,
-            echoAllowed,
-            choice,
-            const CaughtUp(null),
-          ]),
-          airlock: airlock,
-          driversFor: (_) =>
-              const (files: null, programs: null, web: null, model: null),
-          proposalsEnabled: true,
-          entryIndex: entryIndex,
-          writeRejection: airlock.writeRejection,
-          writeLogbookEntry: airlock.writeLogbookEntry,
-          writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-          writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-          writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-          say: sayLines.add,
-        ),
-      );
-
-      await _awaitValue(() {
-        final entries = _entriesOfKind(
-          harness.journalDir,
-          AirlockAllowedCallSettingsChoice.kind,
-        );
-        return entries.isEmpty ? null : entries.single;
-      });
-      // A moment for a buggy re-judge to land before asserting there
-      // wasn't one.
-      await Future<void>.delayed(const Duration(milliseconds: 200));
-      expect(
-        _entriesOfKind(
-          harness.journalDir,
-          AirlockAllowedCallSettingsChoice.kind,
-        ),
-        hasLength(1),
-        reason:
-            'this run only ever judged the choice for real once; the '
-            'second delivery, after judgedChoices was rebuilt, must not '
-            'have written a second decision',
-      );
-      expect(
-        sayLines,
-        anyElement(contains('already judged, skipping')),
-        reason:
-            'the second delivery of the same choice entry, after '
-            'judgedChoices already named it, must hit the dedup branch '
-            'and log it — not merely fail to write a second entry because '
-            'the write happens to be content-addressed',
-      );
-    },
-  );
+    final judged = _entriesOfKind(
+      harness.journalDir,
+      AirlockAllowedCallSettingsChoice.kind,
+    );
+    expect(
+      judged,
+      hasLength(1),
+      reason: 'only the older choice is judged by this run: the newer one '
+          'already has its judgment in the backlog',
+    );
+    expect(judged.single.string('choice'), older.id.hex);
+    expect(
+      noted.last,
+      EntryId.parse(newer.id.hex),
+      reason: 'the older choice was judged last, but it must not be in force',
+    );
+  });
 }
