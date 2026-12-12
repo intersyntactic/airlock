@@ -573,7 +573,8 @@ Drivers _noDrivers(Suit _) =>
 void _sayNothing(String _) {}
 
 /// [runAirlockService] writing to [harness]'s logbook and, unless
-/// [subscribe] says otherwise, reading all of it: every read granted unless
+/// [subscribe] says otherwise, reading the kinds production reads
+/// ([kindsTheAirlockReads]): every read granted unless
 /// [onRead] says otherwise, every model call refused unless [onModelCall]
 /// says otherwise, and no drivers unless [driversFor] gives some. It drains
 /// only when [drainOn] fires.
@@ -610,7 +611,10 @@ Future<void> _runService(
   );
   return runAirlockService(
     subscribe:
-        subscribe ?? () => LogbookReader(harness.readSocketPath!).subscribe(),
+        subscribe ??
+        () => LogbookReader(
+          harness.readSocketPath!,
+        ).subscribe(kinds: kindsTheAirlockReads),
     airlock: airlock,
     driversFor: driversFor,
     proposalsEnabled: proposalsEnabled,
@@ -1189,6 +1193,47 @@ void main() {
       Program.read.outcomeFromJson(answer!.result),
       isA<StoppedPartway<ReadResult>>(),
     );
+  });
+
+  test('a grant whose run was replaced by a new one is answered when its '
+      'taken is read, not left for the new run\'s stop', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    await _serving(writer);
+    final proposedId = await _proposeReadAtRealPlace(writer, 0);
+    await _runOnceAndDrain(harness, onRead: _grantRead);
+    final grant = _entries(harness.journalDir).firstWhere(
+      (bytes) => utf8
+          .decode(bytes, allowMalformed: true)
+          .startsWith('$fileRequestGrantedKind\n'),
+    );
+
+    // A new run with no stop before it ends the old one; the old run's
+    // taken lands after, so the old run's end loses the tip to it.
+    await _serving(writer);
+    _written(
+      await writer.write(
+        Kind.parse('file-request-taken')!,
+        Uint8List.fromList(
+          utf8.encode(jsonEncode({'proposed': proposedId.hex})),
+        ),
+        previous: ObjectId.of(grant),
+      ),
+    );
+
+    final lines = <String>[];
+    unawaited(_runService(harness, say: lines.add));
+
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(
+      answer,
+      isNotNull,
+      reason: 'the old run\'s taken grant was left for the new run\'s stop',
+    );
+    expect(
+      Program.read.outcomeFromJson(answer!.result),
+      isA<StoppedPartway<ReadResult>>(),
+    );
+    expect(lines, contains(contains('another entry extends it first')));
   });
 
   test('a grant kept after its suit\'s run stopped is answered NothingRan, '

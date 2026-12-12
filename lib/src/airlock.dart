@@ -107,19 +107,12 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   Future<DecisionNotKept?> writeDecision(
     AirlockDecisionOnAction decision,
   ) async {
-    final body = decision.toEntryBody();
     try {
-      for (var attempt = 0; ; attempt++) {
-        try {
-          _decisionHash[decision] = await _logbook.send(
-            AirlockDecisionOnAction.kind,
-            body,
-          );
-          return null;
-        } on LogbookFailed {
-          await _sleep(_backoff(attempt));
-        }
-      }
+      _decisionHash[decision] = await _sendUntilKept(
+        AirlockDecisionOnAction.kind,
+        decision.toEntryBody(),
+      );
+      return null;
     } on LogbookRefused catch (e) {
       switch (e.reach) {
         case RefusalReach.answeredElsewhere:
@@ -134,6 +127,19 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
           return DecisionNotKept.bytesRefused;
         case RefusalReach.tooEarly || RefusalReach.everyWriteLikeIt:
           rethrow;
+      }
+    }
+  }
+
+  /// Sends [body] once, retrying a [LogbookFailed] write with backoff
+  /// until it is kept: the same bytes sent again are kept once. Throws any
+  /// refusal.
+  Future<ObjectId> _sendUntilKept(String kind, Uint8List body) async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        return await _logbook.send(kind, body);
+      } on LogbookFailed {
+        await _sleep(_backoff(attempt));
       }
     }
   }
@@ -343,9 +349,10 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// A deny or outcome that another one already holds the place of means
   /// the entry is answered there, and this writes nothing more.
   Future<void> writeRefusal(AirlockRefusalOfUndecidedEntry refusal) async {
+    // A deny lets nothing act, so it is retried however late it lands.
     final ObjectId denial;
     try {
-      denial = await _logbook.send(
+      denial = await _sendUntilKept(
         AirlockDecisionOnAction.kind,
         refusal.toEntryBody(),
       );
@@ -723,9 +730,18 @@ EntryId? _decodeFileRequestTaken(Uint8List body) {
 /// whichever of the driver's own outcome or [endServing]'s reaches the
 /// logbook first.
 final class _PendingFileGrant {
-  _PendingFileGrant({required this.suit, required this.grant});
+  _PendingFileGrant({
+    required this.suit,
+    required this.run,
+    required this.grant,
+  });
 
   final Suit suit;
+
+  /// The run [suit] was serving under when the grant was read; null when
+  /// none was. A taken read once that run is no longer the open one is
+  /// answered then, since no stop of that run is left to answer it.
+  final String? run;
 
   /// The grant entry's own id: what an outcome extends when [taken] is
   /// never seen — the driver never reached it.
@@ -1707,6 +1723,7 @@ Future<void> runAirlockService({
         decidedUnanswered.remove(grantedProposal);
         pendingFileGrants[grantedProposal] = _PendingFileGrant(
           suit: granted.suit,
+          run: openRunOf[granted.suit],
           grant: id,
         );
         // Kept after its suit's run ended: no stop is left to answer it.
@@ -1787,8 +1804,10 @@ Future<void> runAirlockService({
         final grant = pendingFileGrants[grantProposal];
         if (grant == null) break;
         grant.taken = id;
-        // Taken after its suit's run ended: no stop is left to answer it.
-        if (!suitIsServing(grant.suit)) {
+        // Taken after the run the grant was made under ended, even with a
+        // newer run open: no stop of that run is left to answer it.
+        final openRun = openRunOf[grant.suit];
+        if (openRun == null || openRun != grant.run) {
           final answeredNow = await writeOutcomeExtending(
             proposed: grantProposal,
             extending: id,

@@ -453,6 +453,30 @@ void main() {
         expect(logbook.calls, 1);
       },
     );
+
+    test('sends a deny whose write failed again until it lands, then its '
+        'outcome', () async {
+      final sleeps = <Duration>[];
+      final logbook = _RecordingLogbook([
+        const LogbookFailed('socket unreachable'),
+        _id('deny'),
+        _id('outcome'),
+      ]);
+      final proposal = switch (ProposalToDecide.read(_storedRequest, _record)) {
+        final ProposalToDecide proposal => proposal,
+        NotAProposalToDecide(:final why) => throw StateError(why),
+      };
+      await Airlock(
+        logbook,
+        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
+        sleep: (duration) async => sleeps.add(duration),
+      ).writeRefusal(proposal.refusedAsDecidingFailed());
+
+      expect(sleeps, hasLength(1));
+      expect(logbook.sent, hasLength(3));
+      expect(logbook.sent.last.kind, outcomeOfProposedActionKind);
+      expect(logbook.sent.last.previous, _id('deny'));
+    });
   });
 
   group('LogbookRefused.reach', () {
