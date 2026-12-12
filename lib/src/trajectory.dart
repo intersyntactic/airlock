@@ -140,7 +140,11 @@ final class Trajectory {
     required this._suitIsServing,
     this._webAddressReplies,
     this._pinnedBodyReplies,
+    this._now = DateTime.now,
   });
+
+  /// Reads the time an allow's `validUntil` is checked against.
+  final DateTime Function() _now;
 
   final WritesReplyRequests<RepliesUnderWebAddress>? _webAddressReplies;
   final PinnedBodyReplyWriters? _pinnedBodyReplies;
@@ -194,6 +198,16 @@ final class Trajectory {
     }
     _decisions.add(decided);
     final decision = decided.decision;
+    // A decision write retries through a logbook outage, so an allow can
+    // be kept after its own validUntil: nothing may act on it then.
+    if (decision case Allow<Object>(:final validUntil)
+        when !_now().isBefore(validUntil)) {
+      await _written(
+        decided,
+        const NothingRan('its allow expired before the logbook kept it'),
+      );
+      return null;
+    }
     final fileRequest = _fileRequestFor(decision);
     if (fileRequest != null) {
       if (_suitIsServing(suit)) {

@@ -601,6 +601,7 @@ Future<void> _runService(
   void Function(RulesVersion? version)? onRulesVersion,
   Stream<void>? drainOn,
   SendsToTheLogbook? sends,
+  Duration allowValidFor = const Duration(minutes: 5),
 }) {
   final index = entryIndex ?? EntryIndex();
   final airlock = Airlock(
@@ -632,6 +633,7 @@ Future<void> _runService(
     onModelCall: (_, reach) => onModelCall(reach),
     onReply: (_, _) => _notProposedHere,
     drainOn: drainOn ?? StreamController<void>().stream,
+    allowValidFor: allowValidFor,
   );
 }
 
@@ -1095,7 +1097,7 @@ void main() {
   });
 
   test('a grant whose stop loses the tip to the driver\'s taken stays '
-      'pending, so the next stop answers it', () async {
+      'pending, and the taken, read with no run open, answers it', () async {
     final writer = LogbookWriter(harness.socketPath);
     final runA = await _serving(writer);
     final proposedId = await _proposeReadAtRealPlace(writer, 0);
@@ -1108,11 +1110,13 @@ void main() {
 
     // The stop is logged before the take, so a restart replaying the stop
     // writes its NothingRan extending the grant and finds the take there.
-    await writer.write(
-      Kind.parse('file-driver-stopped')!,
-      Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({'suit': 'suit-1', 'run': runA, 'result': 'exit-code'}),
+    _written(
+      await writer.write(
+        Kind.parse('file-driver-stopped')!,
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({'suit': 'suit-1', 'run': runA, 'result': 'exit-code'}),
+          ),
         ),
       ),
     );
@@ -1126,11 +1130,13 @@ void main() {
       ),
     );
 
+    final lines = <String>[];
     final caughtUp = Completer<void>();
     unawaited(
       _runService(
         harness,
         say: (line) {
+          lines.add(line);
           if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
             caughtUp.complete();
           }
@@ -1142,35 +1148,43 @@ void main() {
       onTimeout: () => fail('service never reported caught up'),
     );
     expect(
-      await _awaitAnswer(
-        harness,
-        proposedId,
-        timeout: const Duration(milliseconds: 300),
-      ),
-      isNull,
-      reason: 'the driver took the grant, so its stop must not answer it',
-    );
-
-    final runB = await _serving(writer);
-    await writer.write(
-      Kind.parse('file-driver-stopped')!,
-      Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({'suit': 'suit-1', 'run': runB, 'result': 'exit-code'}),
-        ),
-      ),
+      lines,
+      contains(contains('another entry extends it first')),
+      reason: 'the stop must have lost the tip to the taken',
     );
 
     final answer = await _awaitAnswer(harness, proposedId);
     expect(
       answer,
       isNotNull,
-      reason: 'the taken grant was dropped when its stop lost the tip',
+      reason:
+          'the taken grant went unanswered: its stop dropped it, or the '
+          'taken, read with no run open, did not answer it',
     );
     expect(
       Program.read.outcomeFromJson(answer!.result),
       isA<StoppedPartway<ReadResult>>(),
     );
+  });
+
+  test('an allow kept after its own validUntil is answered NothingRan, '
+      'never granted', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    await _serving(writer);
+    final proposedId = await _proposeReadAtRealPlace(writer, 0);
+
+    unawaited(_runService(harness, allowValidFor: Duration.zero));
+
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(
+      answer,
+      isNotNull,
+      reason: 'the expired allow was not answered; granted instead?',
+    );
+    final outcome = Program.read.outcomeFromJson(answer!.result);
+    expect(outcome, isA<NothingRan>());
+    expect((outcome as NothingRan).why, contains('expired'));
+    expect(_grantLines(harness.journalDir), isEmpty);
   });
 
   test('a proposal already answered by an outcome-of-proposed-action entry '

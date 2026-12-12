@@ -409,7 +409,8 @@ Future<void> _delay(Duration duration) => Future<void>.delayed(duration);
 
 DateTime _readTheSystemClock() => DateTime.now();
 
-/// How long [writeResult] waits before its (0-indexed) [attempt]th retry:
+/// How long a decision or outcome write waits before its (0-indexed)
+/// [attempt]th retry:
 /// 200ms, doubling each time, capped at 30s so a long-down logbook is
 /// still checked regularly rather than ever less often. [attempt] is
 /// clamped before shifting, so a long outage can't shift it into
@@ -927,9 +928,10 @@ Future<void> runAirlockService({
   // still pending gets the answer its own tip decides — [NothingRan]
   // extending the grant itself, or [StoppedPartway] extending its
   // `taken`, since the driver may have carried the request out before
-  // stopping. An outcome that is not the tip, because the driver's own
-  // landed first, is the design's "mutually exclusive" rule working as
-  // meant. Any refusal stops the service with the grant still pending, so
+  // stopping. An outcome that is not the tip leaves the grant pending:
+  // the entry that landed first is the driver's outcome, which clears it
+  // when read, or its `taken`, which answers it when read with no run
+  // open. Any refusal stops the service with the grant still pending, so
   // a restart, reading the same stop, answers it again.
   Future<void> endServing(Suit suit) async {
     final pending = [
@@ -952,8 +954,8 @@ Future<void> runAirlockService({
         pendingFileGrants.remove(proposed);
       } else {
         // The entry that landed first may be the driver's outcome, which
-        // clears the grant when it is read, or its `taken`, which leaves
-        // the grant for the next stop to answer.
+        // clears the grant when it is read, or its `taken`, which answers
+        // the grant when it is read with no run open.
         say(
           '${proposed.hex}: not answered as $suit stopped serving: '
           'another entry extends it first',
@@ -1144,6 +1146,7 @@ Future<void> runAirlockService({
       suitIsServing: suitIsServing,
       webAddressReplies: webAddressReplies,
       pinnedBodyReplies: pinnedBodyReplies,
+      now: now,
     );
   }
 
@@ -1747,7 +1750,21 @@ Future<void> runAirlockService({
           await writeLogbookEntry(line);
         }
         proposalOfChainEntry[id] = grantProposal;
-        pendingFileGrants[grantProposal]?.taken = id;
+        final grant = pendingFileGrants[grantProposal];
+        if (grant == null) break;
+        grant.taken = id;
+        // Taken after its suit's run ended: no stop is left to answer it.
+        if (!suitIsServing(grant.suit)) {
+          final answeredNow = await writeOutcomeExtending(
+            proposed: grantProposal,
+            extending: id,
+            result: const StoppedPartway(
+              why: 'the file driver stopped before answering',
+              done: null,
+            ),
+          );
+          if (answeredNow) pendingFileGrants.remove(grantProposal);
+        }
 
       case Entry(:final kind, :final id, recorded: final recorded)
           when kind == _callSettingsChosenKind:
