@@ -1618,14 +1618,6 @@ void main() {
     unawaited(
       _runService(
         harness,
-        // Unlike every other test in this file, this one subscribes by
-        // kindsTheAirlockReads, exactly as bin/airlock_service.dart does
-        // in production: the bug this test guards against only shows up
-        // when the subscription is actually filtered by kind, which a
-        // bare .subscribe() (reading every kind) can never catch.
-        subscribe: () =>
-            LogbookReader(harness.readSocketPath!)
-                .subscribe(kinds: kindsTheAirlockReads),
         onModelCall: (_) => GrantModelCall(
           CallGoesAsStartingModel(
             ModelAndSignIn(
@@ -1950,7 +1942,7 @@ void main() {
         subscribe: () async* {
           await for (final item in LogbookReader(
             harness.readSocketPath!,
-          ).subscribe()) {
+          ).subscribe(kinds: kindsTheAirlockReads)) {
             yield item;
             if (malformedResult != null) continue;
             if (item case Entry(:final kind, :final id)
@@ -2009,7 +2001,9 @@ void main() {
           harness,
           subscribe: () async* {
             yield malformedAssigned;
-            yield* LogbookReader(harness.readSocketPath!).subscribe();
+            yield* LogbookReader(
+              harness.readSocketPath!,
+            ).subscribe(kinds: kindsTheAirlockReads);
           },
         ),
       );
