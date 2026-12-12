@@ -51,11 +51,11 @@ final class LogbookRefused implements Exception {
     RefusedDuplicate() => RefusalReach.answeredElsewhere,
     RefusedMissionEnded() => RefusalReach.missionEnded,
     RefusedTrajectoryClosed() => RefusalReach.trajectoryClosed,
-    RefusedUnknown() ||
     RefusedUsersAssignedAgain() ||
     RefusedNoUser() ||
     RefusedNotOneUser() ||
     RefusedInUse() => RefusalReach.theseBytes,
+    RefusedUnknown() ||
     RefusedKindForUser() ||
     RefusedKindForUnreadUser() ||
     RefusedHole() => RefusalReach.everyWriteLikeIt,
@@ -119,7 +119,8 @@ enum RefusalReach {
   tooEarly,
 
   /// Every write like this one is refused: the sender table, a hole in the
-  /// log, or a rule of the logbook this program breaks. Nothing goes on
+  /// log, an entry this program read that the logbook no longer has, or a
+  /// rule of the logbook this program breaks. Nothing goes on
   /// until someone fixes it.
   everyWriteLikeIt,
 }

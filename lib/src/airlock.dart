@@ -91,16 +91,27 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// decide it the same way and be refused again. A refusal that reaches
   /// every write like this one, such as a sender table that doesn't let
   /// this user write decisions, still throws.
+  ///
+  /// A [LogbookFailed] write retries the same bytes with backoff, since
+  /// they are kept once: an allow carries its own `validUntil`, so a
+  /// decision made again after a restart would be different bytes.
   @override
   Future<DecisionNotKept?> writeDecision(
     AirlockDecisionOnAction decision,
   ) async {
+    final body = decision.toEntryBody();
     try {
-      _decisionHash[decision] = await _logbook.send(
-        AirlockDecisionOnAction.kind,
-        decision.toEntryBody(),
-      );
-      return null;
+      for (var attempt = 0; ; attempt++) {
+        try {
+          _decisionHash[decision] = await _logbook.send(
+            AirlockDecisionOnAction.kind,
+            body,
+          );
+          return null;
+        } on LogbookFailed {
+          await _sleep(_backoff(attempt));
+        }
+      }
     } on LogbookRefused catch (e) {
       switch (e.reach) {
         case RefusalReach.answeredElsewhere:
@@ -937,13 +948,17 @@ Future<void> runAirlockService({
                 done: null,
               ),
       );
-      if (!answeredNow) {
+      if (answeredNow) {
+        pendingFileGrants.remove(proposed);
+      } else {
+        // The entry that landed first may be the driver's outcome, which
+        // clears the grant when it is read, or its `taken`, which leaves
+        // the grant for the next stop to answer.
         say(
           '${proposed.hex}: not answered as $suit stopped serving: '
-          'the driver\'s own outcome landed first',
+          'another entry extends it first',
         );
       }
-      pendingFileGrants.remove(proposed);
     }
     openRunOf.remove(suit);
   }

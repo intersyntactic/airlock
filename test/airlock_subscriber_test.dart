@@ -1094,6 +1094,85 @@ void main() {
     );
   });
 
+  test('a grant whose stop loses the tip to the driver\'s taken stays '
+      'pending, so the next stop answers it', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    final runA = await _serving(writer);
+    final proposedId = await _proposeReadAtRealPlace(writer, 0);
+    await _runOnceAndDrain(harness, onRead: _grantRead);
+    final grant = _entries(harness.journalDir).firstWhere(
+      (bytes) => utf8
+          .decode(bytes, allowMalformed: true)
+          .startsWith('$fileRequestGrantedKind\n'),
+    );
+
+    // The stop is logged before the take, so a restart replaying the stop
+    // writes its NothingRan extending the grant and finds the take there.
+    await writer.write(
+      Kind.parse('file-driver-stopped')!,
+      Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({'suit': 'suit-1', 'run': runA, 'result': 'exit-code'}),
+        ),
+      ),
+    );
+    _written(
+      await writer.write(
+        Kind.parse('file-request-taken')!,
+        Uint8List.fromList(
+          utf8.encode(jsonEncode({'proposed': proposedId.hex})),
+        ),
+        previous: ObjectId.of(grant),
+      ),
+    );
+
+    final caughtUp = Completer<void>();
+    unawaited(
+      _runService(
+        harness,
+        say: (line) {
+          if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
+            caughtUp.complete();
+          }
+        },
+      ),
+    );
+    await caughtUp.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => fail('service never reported caught up'),
+    );
+    expect(
+      await _awaitAnswer(
+        harness,
+        proposedId,
+        timeout: const Duration(milliseconds: 300),
+      ),
+      isNull,
+      reason: 'the driver took the grant, so its stop must not answer it',
+    );
+
+    final runB = await _serving(writer);
+    await writer.write(
+      Kind.parse('file-driver-stopped')!,
+      Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({'suit': 'suit-1', 'run': runB, 'result': 'exit-code'}),
+        ),
+      ),
+    );
+
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(
+      answer,
+      isNotNull,
+      reason: 'the taken grant was dropped when its stop lost the tip',
+    );
+    expect(
+      Program.read.outcomeFromJson(answer!.result),
+      isA<StoppedPartway<ReadResult>>(),
+    );
+  });
+
   test('a proposal already answered by an outcome-of-proposed-action entry '
       'is not decided again on restart', () async {
     // No driver serving, so the granted read is answered by NothingRan

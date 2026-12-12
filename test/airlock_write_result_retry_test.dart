@@ -8,6 +8,7 @@ import 'package:is_logbook_format/is_logbook_format.dart'
         RefusedDecidedAgain,
         RefusedMissionEnded,
         RefusedTrajectoryClosed,
+        RefusedUnknown,
         RefusedWithoutDetail;
 import 'package:test/test.dart';
 
@@ -412,6 +413,35 @@ void main() {
         ).reach,
         RefusalReach.everyWriteLikeIt,
       );
+      expect(
+        LogbookRefused(RefusedUnknown(_id('parent'))).reach,
+        RefusalReach.everyWriteLikeIt,
+        reason: 'different bytes cannot name an entry the logbook lacks',
+      );
+    });
+  });
+
+  group('Airlock.writeDecision, retrying a failed write', () {
+    test('retries a LogbookFailed write with the same bytes until it lands, '
+        'and records it for the result to extend', () async {
+      final sleeps = <Duration>[];
+      final logbook = _RecordingLogbook([
+        const LogbookFailed('socket unreachable'),
+        _id('decision'),
+        _id('result'),
+      ]);
+      final airlock = Airlock(
+        logbook,
+        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
+        sleep: (duration) async => sleeps.add(duration),
+      );
+
+      expect(await airlock.writeDecision(_decision), isNull);
+      await airlock.writeResult(_decision, const Ran('ok'), resultAsJson: 'ok');
+
+      expect(sleeps, hasLength(1));
+      expect(logbook.sent[1].body, logbook.sent[0].body);
+      expect(logbook.sent[2].previous, _id('decision'));
     });
   });
 }
