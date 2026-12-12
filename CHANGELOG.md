@@ -23,8 +23,24 @@ Moves to `is_airlock_api` ^0.34.1, `is_logbook_client` ^0.11.0 and
   the proposal its body names.
 - A `call-settings-chosen` entry in the backlog is judged only after
   the backlog is in, so one already judged is never judged again.
-- `LogbookRefused` carries the writer's `WriteRefusal`, not a string.
-  `writeFileGrantOutcome` is now `writeOutcomeExtending`.
+- An allow the logbook refuses because its trajectory closed or its
+  mission ended is decided again as a deny with that reason, which the
+  logbook keeps, so the loop waiting on it is answered.
+- An unreadable rules version withdraws the one before it: every action
+  is refused as having no rules entry until a readable version arrives.
+- `Trajectory.stop()` and `stopped` are gone: nothing read the flag, so
+  stopping refused nothing.
+- A `file-request-taken` updates the grant its chain extends, not the
+  one its body names. An older call-settings choice judged after a newer
+  one was allowed no longer displaces it.
+- A reply that drew no requests is answered `NothingRan`. A missing or
+  unreadable `AIRLOCK_MODEL_DRIVER_SOCKETS` file exits 64.
+- `writeDecision` returns `DecisionNotKept`, a closed set of three
+  reasons. `LogbookRefused` carries the writer's `WriteRefusal`, not a
+  string, and a write that lost the tip throws `LogbookNotTip`, apart
+  from `LogbookFailed`. `writeFileGrantOutcome` is now
+  `writeOutcomeExtending`, and it retries a failed write rather than
+  reading it as answered elsewhere.
 
 ## 0.11.2
 

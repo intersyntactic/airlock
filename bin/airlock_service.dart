@@ -55,6 +55,13 @@ Future<void> main() async {
     );
     exitCode = 64;
     return;
+  } on FileSystemException catch (e) {
+    stderr.writeln(
+      'airlock service: AIRLOCK_MODEL_DRIVER_SOCKETS: cannot read '
+      '$modelDriverSockets: ${e.message}',
+    );
+    exitCode = 64;
+    return;
   }
 
   final entryIndex = EntryIndex();

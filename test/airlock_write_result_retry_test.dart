@@ -133,16 +133,20 @@ void main() {
       entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
     );
 
-    for (final refusal in [
-      RefusedDecidedAgain(_id('proposal')),
-      RefusedMissionEnded(_id('mission')),
-      RefusedTrajectoryClosed(_id('trajectory')),
+    for (final (refusal, notKept) in [
+      (RefusedDecidedAgain(_id('proposal')), DecisionNotKept.decidedElsewhere),
+      (RefusedMissionEnded(_id('mission')), DecisionNotKept.missionEnded),
+      (
+        RefusedTrajectoryClosed(_id('trajectory')),
+        DecisionNotKept.trajectoryClosed,
+      ),
     ]) {
-      test('returns ${refusal.why.split(' ').first} rather than throwing: '
-          'no decision on this proposal can ever be kept', () async {
-        final returned = await airlockAnswering(LogbookRefused(refusal))
-            .writeDecision(_decision);
-        expect(returned, refusal);
+      test('returns ${notKept.name} for ${refusal.why.split(' ').first} '
+          'rather than throwing', () async {
+        final returned = await airlockAnswering(
+          LogbookRefused(refusal),
+        ).writeDecision(_decision);
+        expect(returned, notKept);
       });
     }
 
@@ -156,6 +160,47 @@ void main() {
         ).writeDecision(_decision),
         throwsA(isA<LogbookRefused>()),
       );
+    });
+  });
+
+  group('Airlock.writeOutcomeExtending', () {
+    test('retries a failed write until it lands: a dark logbook is not an '
+        'answer from elsewhere', () async {
+      final sleeps = <Duration>[];
+      final logbook = _ScriptedLogbook([
+        const LogbookFailed('socket unreachable'),
+        _id('outcome'),
+      ]);
+      await Airlock(
+        logbook,
+        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
+        sleep: (duration) async => sleeps.add(duration),
+      ).writeOutcomeExtending(
+        proposed: EntryId.parse(_id('proposal').hex)!,
+        extending: _id('decision'),
+        result: const NothingRan('test'),
+      );
+      expect(logbook.calls, 2);
+      expect(sleeps, hasLength(1));
+    });
+
+    test('throws LogbookNotTip at once when another outcome landed first',
+        () async {
+      final logbook = _ScriptedLogbook([LogbookNotTip(_id('decision'))]);
+      await expectLater(
+        Airlock(
+          logbook,
+          entryOn: (trajectory, entry) async =>
+              Ran((kind: 'kind', body: 'body')),
+          sleep: (duration) async {},
+        ).writeOutcomeExtending(
+          proposed: EntryId.parse(_id('proposal').hex)!,
+          extending: _id('decision'),
+          result: const NothingRan('test'),
+        ),
+        throwsA(isA<LogbookNotTip>()),
+      );
+      expect(logbook.calls, 1);
     });
   });
 }

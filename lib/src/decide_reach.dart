@@ -44,9 +44,8 @@ typedef CallChoiceDecision = ({
 final class GrantsReaches {
   /// [modelDriversBySignIn] is deployment data: which model driver, by its
   /// own process's OS user, a model call's sign-in goes out through —
-  /// [modelDriverOf]'s whole answer, same map `bin/airlock_service.dart`
-  /// already builds from `AIRLOCK_MODEL_DRIVER_SOCKETS` to dial each
-  /// driver's socket.
+  /// [modelDriverOf]'s whole answer, read by `bin/airlock_service.dart`
+  /// from `AIRLOCK_MODEL_DRIVER_SOCKETS`.
   GrantsReaches({this._modelDriversBySignIn = const {}});
 
   final Map<ModelSignInName, ModelDriver> _modelDriversBySignIn;
@@ -74,8 +73,9 @@ final class GrantsReaches {
   }
 
   /// The newest `rules-version` entry the service has read, which every
-  /// decision beyond [Reads]/[Writes]/[Starts] is made under from now on.
-  void noteRulesVersion(RulesVersion version) {
+  /// decision beyond [Reads]/[Writes]/[Starts] is made under from now on;
+  /// null when the newest could not be read, which refuses them all.
+  void noteRulesVersion(RulesVersion? version) {
     _rulesVersion = version;
   }
 

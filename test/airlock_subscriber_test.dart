@@ -593,6 +593,7 @@ Future<void> _runService(
   onTrajectoryStarted,
   void Function(TrajectoryId trajectory, CallChoiceDecision decision)?
   onCallSettingsChosen,
+  void Function(RulesVersion? version)? onRulesVersion,
   Stream<void>? drainOn,
   SendsToTheLogbook? sends,
 }) {
@@ -616,6 +617,7 @@ Future<void> _runService(
     say: say,
     onTrajectoryStarted: onTrajectoryStarted,
     onCallSettingsChosen: onCallSettingsChosen,
+    onRulesVersion: onRulesVersion,
     modelDriverOf: modelDriverOf,
     onRead: (_, reach) => onRead(reach),
     onWrite: (_, _) => _notProposedHere,
@@ -704,6 +706,7 @@ void main() {
         'airlock-decision-on-web-request',
         'outcome-of-proposed-action',
         'skipped-malformed-entry',
+        'trajectory-closed',
         fileRequestGrantedKind,
         'file-driver-serving',
         'file-driver-stopped',
@@ -841,6 +844,49 @@ void main() {
       isA<StoppedPartway<Object?>>(),
       reason: 'whether an allow ran before the stop is unknown',
     );
+  });
+
+  test('an allow on a trajectory closed before it was written is answered by '
+      'a deny with the reason, so the loop waiting on it is answered', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    final (trajectory, assigned) = await _admitAndAssign(writer);
+    final proposal = await writer.write(
+      Kind.parse(ActionProposedByAgentLoop.kind)!,
+      utf8.encode(
+        jsonEncode({
+          'program': 'read',
+          'place': [0, 0, 0],
+          'input': 'a.txt',
+        }),
+      ),
+      previous: assigned,
+    );
+    final proposedId = switch (proposal) {
+      Written(:final entry) => EntryId.parse(entry.hex)!,
+      _ => fail('the proposal was not kept: $proposal'),
+    };
+    final closed = await writer.write(
+      Kind.trajectoryClosed,
+      utf8.encode(
+        jsonEncode({
+          'decisionFormat': 2,
+          'by': 'person',
+          'trajectory': trajectory.hex,
+          'mission': trajectory.hex,
+          'operator': 'nick',
+          'reason': 'test',
+        }),
+      ),
+    );
+    expect(closed, isA<Written>());
+
+    await _runOnceAndDrain(harness, onRead: _grantRead);
+
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(answer, isNotNull, reason: 'the loop must get an outcome');
+    final outcome = Program.read.outcomeFromJson(answer!.result);
+    expect(outcome, isA<NothingRan>());
+    expect((outcome as NothingRan).why, contains('its trajectory closed'));
   });
 
   test('an outcome answers the proposal its chain extends, not the one its '
@@ -2285,6 +2331,136 @@ void main() {
       reason:
           'the backlog already holds a judgment of this choice, so this '
           'run judges it neither from the backlog nor live',
+    );
+  });
+
+  test('an unreadable rules version withdraws the one before it', () async {
+    final seen = <RulesVersion?>[];
+    unawaited(
+      _runService(
+        harness,
+        subscribe: () => Stream.fromIterable([
+          _fakeEntry(
+            'rules-version',
+            null,
+            utf8.encode(jsonEncode(_rulesVersionWithChooseCallSettingsRow())),
+          ),
+          _fakeEntry('rules-version', null, utf8.encode('{"not": "rules"}')),
+          const CaughtUp(null),
+        ]),
+        onRulesVersion: seen.add,
+      ),
+    );
+
+    await _awaitValue(() => seen.length == 2 ? seen : null);
+    expect(seen.first, isNotNull);
+    expect(
+      seen.last,
+      isNull,
+      reason: 'a version that cannot be read may be a withdrawal',
+    );
+  });
+
+  test('an older choice judged after a newer one was allowed does not '
+      'displace it', () async {
+    const seed = 'cs-order-event';
+    final admitted = _fakeEntry(
+      'event-admitted-to-mission',
+      null,
+      utf8.encode(
+        jsonEncode({
+          'decisionFormat': 2,
+          'event': ObjectId.of(utf8.encode(seed)).hex,
+          'by': 'rules',
+          'translatedEvent': {
+            'case': 'message-said',
+            'addressInExternalSystem': 'fake:address-order',
+          },
+          'startsMission': true,
+          'startsTrajectory': true,
+          'trajectoryMakeup': _makeupJson,
+          'startsTurn': true,
+        }),
+      ),
+    );
+    final trajectoryId = fakeTrajectoryId(admitted.recorded);
+    Entry choice(String effort) {
+      final body = _fakeCallSettingsChosenBody(
+        event: ObjectId.of(utf8.encode(seed)).hex,
+      );
+      return _fakeEntry(
+        'call-settings-chosen',
+        null,
+        utf8.encode(
+          jsonEncode({
+            ...body,
+            'settings': {
+              'signIn': 'nick-claude-team',
+              'model': 'claude-opus-5-5',
+              'effort': effort,
+            },
+          }),
+        ),
+      );
+    }
+
+    final older = choice('low');
+    final newer = choice('high');
+    final newerJudged = _fakeEntry(
+      AirlockAllowedCallSettingsChoice.kind,
+      null,
+      utf8.encode(
+        jsonEncode({
+          'trajectory': trajectoryId.hex,
+          'choice': newer.id.hex,
+          'chooser': _callSettingsChooser,
+          'person': _callSettingsPerson,
+          'row': 'nick-may-choose',
+          'rules': fakeEntryId(utf8.encode('fake rules version')).hex,
+          'settings': {
+            'signIn': 'nick-claude-team',
+            'model': 'claude-opus-5-5',
+          },
+          'effortChosen': 'high',
+        }),
+      ),
+    );
+    final noted = <EntryId>[];
+    final said = <String>[];
+    unawaited(
+      _runService(
+        harness,
+        subscribe: () => Stream.fromIterable([
+          _fakeEntry(
+            'rules-version',
+            null,
+            utf8.encode(jsonEncode(_rulesVersionWithChooseCallSettingsRow())),
+          ),
+          admitted,
+          older,
+          newer,
+          newerJudged,
+          const CaughtUp(null),
+        ]),
+        onCallSettingsChosen: (_, decision) =>
+            noted.add(decision.allowed.choice),
+        say: said.add,
+      ),
+    );
+
+    await _awaitValue(
+      () => _entriesOfKind(
+        harness.journalDir,
+        AirlockAllowedCallSettingsChoice.kind,
+      ).isEmpty
+          ? null
+          : true,
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(
+      noted.last,
+      EntryId.parse(newer.id.hex),
+      reason: 'the older choice was judged last, but it must not be in force',
     );
   });
 }

@@ -9,7 +9,6 @@ import 'dart:async';
 import 'package:is_airlock_api/is_airlock_api.dart';
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart';
 import 'package:is_file_request_vocabulary/is_file_request_vocabulary.dart';
-import 'package:is_logbook_format/is_logbook_format.dart' show WriteRefusal;
 import 'package:is_model_vocabulary/is_model_vocabulary.dart'
     show AsksTheModel, ModelAndSignIn, ModelReply, ReplyArriving;
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
@@ -29,10 +28,9 @@ abstract interface class DecidesActionsAndWritesToTheLogbook {
   /// Keeps [decision] in the logbook, returning null. An action's driver
   /// is reached only once its decision is kept.
   ///
-  /// Returns the logbook's refusal instead when it means no decision on
-  /// this proposal can ever be kept: it already has one, or its trajectory
-  /// or mission has ended. Any other error thrown here ends the call.
-  Future<WriteRefusal?> writeDecision(AirlockDecisionOnAction decision);
+  /// Returns why not instead when the logbook will never keep this
+  /// decision. Any other error thrown here ends the call.
+  Future<DecisionNotKept?> writeDecision(AirlockDecisionOnAction decision);
 
   /// Keeps in the logbook what the action [decision] was about came to:
   /// [result], what it ran to or why it was refused, which [resultAsJson]
@@ -68,6 +66,22 @@ abstract interface class DecidesActionsAndWritesToTheLogbook {
     TrajectoryId trajectory,
     EntryId entry,
   );
+}
+
+/// Why the logbook will never keep a decision on a proposal.
+enum DecisionNotKept {
+  /// The proposal already has a decision, kept first.
+  decidedElsewhere('it already has a decision'),
+
+  /// Its mission ended, so an allow can no longer attach.
+  missionEnded('its mission ended'),
+
+  /// Its trajectory closed, so an allow can no longer attach.
+  trajectoryClosed('its trajectory closed');
+
+  const DecisionNotKept(this.why);
+
+  final String why;
 }
 
 /// The kind of the logbook entry [DecidesActionsAndWritesToTheLogbook.writeFileGrant]
@@ -127,9 +141,8 @@ final class Trajectory {
   /// Names this trajectory in every entry written for it.
   final TrajectoryId id;
 
-  /// The OS user this path's programs run as: the airlock service gives the
-  /// path a program driver that runs as it. One per path, kept for the
-  /// path's life.
+  /// The OS user this path's programs and file actions run as. One per
+  /// path, kept for the path's life.
   final Suit suit;
 
   final DecidesActionsAndWritesToTheLogbook _airlock;
@@ -142,14 +155,6 @@ final class Trajectory {
         ({AirlockDecisionOnAction decision, Outcome<Object> result})
       >.broadcast(sync: true);
   final _underway = StreamController<Underway>.broadcast(sync: true);
-  bool _stopped = false;
-
-  /// Refuses every action on this trajectory whose driver has not yet been
-  /// reached. An action whose driver has been reached is not interrupted.
-  /// Never undone.
-  void stop() => _stopped = true;
-
-  bool get stopped => _stopped;
 
   /// Each decision once the logbook has kept it.
   Stream<AirlockDecisionOnAction> get decisions => _decisions.stream;
@@ -173,10 +178,9 @@ final class Trajectory {
   /// decision and its result both name [decided]'s own [proposed] entry.
   /// The one way an action reaches this trajectory's drivers.
   ///
-  /// Returns null, or the logbook's refusal when it will never keep a
-  /// decision on this proposal; then nothing runs and nothing more is
-  /// written.
-  Future<WriteRefusal?> consider(AirlockDecisionOnAction decided) async {
+  /// Returns null, or why the logbook will never keep a decision on this
+  /// proposal; then nothing runs and nothing more is written.
+  Future<DecisionNotKept?> consider(AirlockDecisionOnAction decided) async {
     if (await _airlock.writeDecision(decided) case final refused?) {
       return refused;
     }
@@ -515,6 +519,7 @@ Future<Outcome<List<PostedMessage>>> _sendReply<Id>(
   Outcome<Id> Function(WebResponse response) posted,
   PostedMessage Function(Id id) answer,
 ) async {
+  if (requests.isEmpty) return const NothingRan('the reply drew no requests');
   final done = <PostedMessage>[];
   for (final request in requests) {
     final at = 'message ${done.length + 1} of ${requests.length}';

@@ -43,6 +43,17 @@ final class LogbookFailed implements Exception {
   String toString() => 'LogbookFailed: $why';
 }
 
+/// [previous] was no longer its chain's tip: another entry extended it
+/// first, so this one was not added. Sending it again can never succeed.
+final class LogbookNotTip implements Exception {
+  const LogbookNotTip(this.previous);
+
+  final ObjectId? previous;
+
+  @override
+  String toString() => 'LogbookNotTip: $previous is no longer the tip';
+}
+
 /// Sends one entry to `is_logbook`'s one writer: what [Airlock] reaches
 /// for, so a test can fake a transient failure without a real logbook.
 /// [LogbookClient] is the real one.
@@ -61,8 +72,9 @@ final class LogbookClient implements SendsToTheLogbook {
   /// [previous]'s chain, or starting a new one when it is null. Returns
   /// the written entry's id.
   ///
-  /// Throws [LogbookRefused] or [LogbookFailed] on anything but a plain
-  /// success — never an id on a failure, since a caller that cannot tell
+  /// Throws [LogbookRefused], [LogbookNotTip] or [LogbookFailed] on
+  /// anything but a plain success — never an id on a failure, since a
+  /// caller that cannot tell
   /// the two apart could go on as though something had been written
   /// when nothing was, or send it again when it already had.
   /// [AlreadyRecorded] counts as success: these exact bytes, kind and
@@ -73,16 +85,12 @@ final class LogbookClient implements SendsToTheLogbook {
     Uint8List body, {
     ObjectId? previous,
   }) async {
-    final result = await LogbookWriter(socketPath)
-        .write(Kind.parse(kind)!, body, previous: previous);
+    final result = await LogbookWriter(
+      socketPath,
+    ).write(Kind.parse(kind)!, body, previous: previous);
     return switch (result) {
       Written(:final entry) || AlreadyRecorded(:final entry) => entry,
-      NotTip() => throw LogbookFailed(
-        previous == null
-            ? 'this package only ever starts its own chain here, so the '
-                  'writer refusing for not being the tip is its own bug'
-            : '$previous is no longer the tip',
-      ),
+      NotTip() => throw LogbookNotTip(previous),
       WriteRefused(:final refusal) => throw LogbookRefused(refusal),
       WriteFailed(:final why) => throw LogbookFailed(why),
       Unanswered(:final why) => throw LogbookFailed(why),
