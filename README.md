@@ -82,11 +82,11 @@ again when it already had.
 ## Running the airlock as its own service
 
 `bin/airlock_service.dart` runs the airlock as a logbook subscriber:
-building one [`Trajectory`](lib/src/airlock_subscriber.dart) per path
-from its `event-admitted-to-mission` and `users-assigned-to-trajectory`
-entries, and reacting to each `action-proposed-by-agent-loop` entry on a
-trajectory's own chain by deciding, writing to the logbook, and running
-its driver.
+building one [`Trajectory`](lib/src/trajectory.dart) per path from its
+`event-admitted-to-mission` and `users-assigned-to-trajectory` entries,
+and reacting to each `action-proposed-by-agent-loop` entry on a
+trajectory's own chain by deciding it and writing the decision to the
+logbook.
 
 "The airlock has no door of its own": there is no listener here for a
 loop to dial. A loop only ever proposes through the logbook.
@@ -94,18 +94,14 @@ loop to dial. A loop only ever proposes through the logbook.
 ```
 AIRLOCK_LOGBOOK_SOCKET=/run/intersyntactic-logbook/writer.sock \
 AIRLOCK_LOGBOOK_READ_SOCKET=/run/intersyntactic-logbook/reader.sock \
-AIRLOCK_WEB_DRIVER_SOCKET=/run/web-driver/web-driver.sock \
 AIRLOCK_MODEL_DRIVER_SOCKETS=/etc/airlock/model-driver-sockets.json \
-AIRLOCK_TEAMS_SIGN_IN=cam \
-AIRLOCK_WEB_DRIVER_USER=web-driver \
+AIRLOCK_PROPOSALS_ENABLED=1 \
   dart run bin/airlock_service.dart
 ```
 
-`AIRLOCK_RECORD_SOCKET`/`AIRLOCK_RECORD_READ_SOCKET` are still accepted
-in place of the two logbook socket variables above, until infra's
-migration window has run — see `bin/airlock_service.dart`'s own doc
-comment for the full environment, including
-`AIRLOCK_PROPOSALS_ENABLED`, `AIRLOCK_WEB_DRIVER_RELEASE`, and the rest.
+`bin/airlock_service.dart`'s doc comment says what each variable holds.
+The airlock reads its own `airlock-decision-on-action` entries back on
+start, so the logbook's read grant for its user must include that kind.
 
 This binary holds no logbook of its own, so it needs no code hash and
 nothing from a compiled-build story of its own — that concern belongs

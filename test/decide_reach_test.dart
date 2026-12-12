@@ -1,7 +1,6 @@
-// `decideReach` (lib/src/decide_reach.dart) is what bin/airlock_service.dart
-// actually decides with in production — these tests exercise it directly,
-// not a fake that grants everything under `/` (airlock-api-b3's finding on
-// PR #23).
+// [GrantsReaches] is what bin/airlock_service.dart rules with in production:
+// these tests call its per-kind rulings directly, under real rules tables,
+// rather than a fake that grants everything.
 import 'dart:typed_data';
 
 import 'package:is_airlock/is_airlock.dart';
@@ -16,36 +15,35 @@ import 'package:test/test.dart';
 import 'fake_ids.dart';
 
 final _trajectory = fakeTrajectoryId(Uint8List.fromList([1, 2, 3]));
+final _admission = fakeEntryId(Uint8List.fromList([4, 5, 6]));
 final _site = Origin.parse('https://api.example')!;
 final _otherSite = Origin.parse('https://other.example')!;
 final _signIn = SignIn.parse('cam-teams')!;
-final _startingSignIn = ModelSignInName.parse('starting-sign-in')!;
 final _startingModel = ModelAndSignIn(
-  signIn: _startingSignIn,
+  signIn: ModelSignInName.parse('starting-sign-in')!,
   model: ModelName.parse('claude-opus-5-5')!,
 );
 final _rulesEntry = fakeEntryId(Uint8List.fromList([9, 9, 9]));
 
-/// [GrantsReaches.decide], for a one-off call that doesn't need its own
-/// instance: [trajectory]'s own replyEndpoint and address, when given, are
-/// recorded before deciding, exactly as `runAirlockService`'s
-/// `onTrajectoryStarted` would, and [version] is noted exactly as
-/// `onRulesVersion` would.
-Decision decideReach(
-  TrajectoryId trajectory,
-  Reach reach,
-  TrajectoryMakeup makeup, {
+/// A [GrantsReaches] that has read [_trajectory]'s admission, with
+/// [makeup] and [replyEndpoint], as `runAirlockService`'s
+/// `onTrajectoryStarted` notes it, and [version] when given, as
+/// `onRulesVersion` notes it.
+GrantsReaches _grants({
+  TrajectoryMakeup? makeup,
   RulesVersion? version,
   ReplyEndpoint? replyEndpoint,
 }) {
   final grants = GrantsReaches();
   grants.noteTrajectoryStart(
-    trajectory,
+    _trajectory,
     at: null,
+    makeup: makeup ?? _makeup(),
+    admission: _admission,
     replyEndpoint: replyEndpoint,
   );
   if (version != null) grants.noteRulesVersion(version);
-  return grants.decide(trajectory, reach, makeup);
+  return grants;
 }
 
 TrajectoryMakeup _makeup({Iterable<ProgramName> programsItMayRun = const []}) =>
@@ -68,14 +66,21 @@ RulesVersion _rulesVersion({
   )!,
 );
 
-int _nameCounter = 0;
-RuleName _ruleName() => RuleName.parse('rule-${_nameCounter++}')!;
+RuleName _rule(String name) => RuleName.parse(name)!;
 
-MayFetch _fetchRow(GrantToFetch grant) =>
-    MayFetch(name: _ruleName(), where: const Anywhere(), grant: grant);
+/// The attribution a grant under the row [name] of [_rulesEntry] carries.
+AllowedByRow _byRow(String name) =>
+    AllowedByRow(_rule(name), rules: _rulesEntry);
 
-MayMakeWebRequests _webRequestsRow(GrantToMakeWebRequests grant) =>
-    MayMakeWebRequests(name: _ruleName(), where: const Anywhere(), grant: grant);
+MayFetch _fetchRow(String name, GrantToFetch grant) =>
+    MayFetch(name: _rule(name), where: const Anywhere(), grant: grant);
+
+MayMakeWebRequests _webRequestsRow(String name, GrantToMakeWebRequests grant) =>
+    MayMakeWebRequests(
+      name: _rule(name),
+      where: const Anywhere(),
+      grant: grant,
+    );
 
 GrantToMakeWebRequests _grantRequestsTo(Origin origin, String prefix) =>
     GrantToMakeWebRequests(
@@ -83,106 +88,137 @@ GrantToMakeWebRequests _grantRequestsTo(Origin origin, String prefix) =>
       GoesAsSignIn(_signIn),
     );
 
-ProposedRequest _requestTo(Origin origin, String path) =>
-    ProposedRequest(origin, path: WebPath.parse(path)!, signIn: _signIn);
+ProposedRequest _postTo(Origin origin, String path) => ProposedRequest.change(
+  origin,
+  method: ChangingMethod.post,
+  path: WebPath.parse(path)!,
+  signIn: _signIn,
+);
+
+MakesWebRequests _makes(List<ProposedRequest> requests) =>
+    MakesWebRequests(ChangingRequests.of(requests)!);
+
+FetchesFromWeb _fetch(Origin origin, String path) => FetchesFromWeb(
+  WebFetch(
+    origin,
+    path: WebPath.parse(path)!,
+    keep: BodyToKeep.none,
+    signIn: _signIn,
+  ),
+);
+
+/// [ruling]'s attribution for each of [requests], in order; fails the test
+/// when [ruling] refused them.
+List<AllowedByRowOrPerson> _grantedBy(
+  WebRequestsRuling ruling,
+  List<ProposedRequest> requests,
+) => switch (ruling) {
+  GrantWebRequests(:final ruleFor) => [
+    for (final request in requests) ruleFor(request).by,
+  ],
+  Refuse(:final reason) => fail('refused: ${reason.why}'),
+};
+
+final _refusedNoRowCovers = isA<Refuse>().having(
+  (r) => r.reason,
+  'reason',
+  isA<NoRowCovers>(),
+);
 
 void main() {
-  group('decideReach: MakesWebRequests', () {
-    test(
-      'grants one path prefix per request, under the rule\'s own prefix, '
-      'not the whole site',
-      () {
-        final version = _rulesVersion(
-          rules: [_webRequestsRow(_grantRequestsTo(_site, '/v1/things/'))],
-        );
-        final decision = decideReach(
-          _trajectory,
-          MakesWebRequests([
-            _requestTo(_site, '/v1/things/'),
-            _requestTo(_site, '/v1/things/abc'),
-          ]),
-          _makeup(),
-          version: version,
-        );
-        expect(decision, isA<Allow>());
-        final allow = decision as Allow;
-        expect(allow.grantedPathPrefixes, hasLength(2));
-        expect(
-          allow.grantedPathPrefixes,
-          everyElement(PathPrefix.parse('/v1/things/')),
-        );
-      },
-    );
-
-    test(
-      'grants each request its own rule\'s prefix, in order — not every '
-      "request the first request's prefix",
-      () {
-        final version = _rulesVersion(
+  group('GrantsReaches.onWebRequests', () {
+    test('grants each request under the row that covers it', () {
+      final grants = _grants(
+        version: _rulesVersion(
           rules: [
-            _webRequestsRow(_grantRequestsTo(_site, '/v1/things/')),
-            _webRequestsRow(_grantRequestsTo(_site, '/v2/other/')),
+            _webRequestsRow('things', _grantRequestsTo(_site, '/v1/things/')),
           ],
-        );
-        final decision = decideReach(
+        ),
+      );
+      final requests = [
+        _postTo(_site, '/v1/things/'),
+        _postTo(_site, '/v1/things/abc'),
+      ];
+      expect(
+        _grantedBy(
+          grants.onWebRequests(_trajectory, _makes(requests)),
+          requests,
+        ),
+        [_byRow('things'), _byRow('things')],
+      );
+    });
+
+    test("grants each request its own row, in order, not every request the "
+        "first request's row", () {
+      final grants = _grants(
+        version: _rulesVersion(
+          rules: [
+            _webRequestsRow('v1', _grantRequestsTo(_site, '/v1/things/')),
+            _webRequestsRow('v2', _grantRequestsTo(_site, '/v2/other/')),
+          ],
+        ),
+      );
+      final requests = [
+        _postTo(_site, '/v1/things/abc'),
+        _postTo(_site, '/v2/other/xyz'),
+      ];
+      expect(
+        _grantedBy(
+          grants.onWebRequests(_trajectory, _makes(requests)),
+          requests,
+        ),
+        [_byRow('v1'), _byRow('v2')],
+      );
+    });
+
+    test('refuses the whole reach when any one request is ungranted', () {
+      final grants = _grants(
+        version: _rulesVersion(
+          rules: [
+            _webRequestsRow('things', _grantRequestsTo(_site, '/v1/things/')),
+          ],
+        ),
+      );
+      expect(
+        grants.onWebRequests(
           _trajectory,
-          MakesWebRequests([
-            _requestTo(_site, '/v1/things/abc'),
-            _requestTo(_site, '/v2/other/xyz'),
+          _makes([
+            _postTo(_site, '/v1/things/'),
+            _postTo(_otherSite, '/v1/things/'),
           ]),
-          _makeup(),
-          version: version,
-        );
-        expect(decision, isA<Allow>());
-        expect((decision as Allow).grantedPathPrefixes, [
-          PathPrefix.parse('/v1/things/'),
-          PathPrefix.parse('/v2/other/'),
-        ]);
-      },
-    );
-
-    test('denies the whole reach when any one request is ungranted', () {
-      final version = _rulesVersion(
-        rules: [_webRequestsRow(_grantRequestsTo(_site, '/v1/things/'))],
+        ),
+        _refusedNoRowCovers,
       );
-      final decision = decideReach(
-        _trajectory,
-        MakesWebRequests([
-          _requestTo(_site, '/v1/things/'),
-          _requestTo(_otherSite, '/v1/things/'),
-        ]),
-        _makeup(),
-        version: version,
-      );
-      expect(decision, isA<Deny>());
-      expect((decision as Deny).why, contains('no rule covers it'));
     });
 
-    test('denies with no grants at all', () {
-      final decision = decideReach(
-        _trajectory,
-        MakesWebRequests([_requestTo(_site, '/v1/things/')]),
-        _makeup(),
-        version: _rulesVersion(),
+    test('refuses with no rows at all', () {
+      final grants = _grants(version: _rulesVersion());
+      expect(
+        grants.onWebRequests(
+          _trajectory,
+          _makes([_postTo(_site, '/v1/things/')]),
+        ),
+        _refusedNoRowCovers,
       );
-      expect(decision, isA<Deny>());
     });
 
-    test('denies when no rules version has ever been noted', () {
-      final decision = decideReach(
-        _trajectory,
-        MakesWebRequests([_requestTo(_site, '/v1/things/')]),
-        _makeup(),
+    test('refuses when no rules version has ever been noted', () {
+      final grants = _grants();
+      expect(
+        grants.onWebRequests(
+          _trajectory,
+          _makes([_postTo(_site, '/v1/things/')]),
+        ),
+        isA<Refuse>().having((r) => r.reason, 'reason', isA<NoRulesEntry>()),
       );
-      expect(decision, isA<Deny>());
-      expect((decision as Deny).reason, isA<NoRulesEntry>());
     });
   });
 
-  group('GrantsReaches: ToOwnReplyEndpoint', () {
+  group('GrantsReaches.onWebRequests under ToOwnReplyEndpoint', () {
     RulesVersion version() => _rulesVersion(
       rules: [
         _webRequestsRow(
+          'own-endpoint',
           GrantToMakeWebRequests(
             ToOwnReplyEndpoint.of([_site])!,
             GoesAsSignIn(_signIn),
@@ -190,73 +226,56 @@ void main() {
         ),
       ],
     );
-
-    test(
-      'grants a reply once the trajectory\'s own replyEndpoint is noted '
-      '(infra task 215 — the replyEndpoint:null gap PR #27 left open)',
-      () {
-        final grants = GrantsReaches();
-        grants.noteTrajectoryStart(
-          _trajectory,
-          at: null,
-          replyEndpoint: RepliesUnderWebAddress(
-            AddressPrefix.of(_site, PathPrefix.parse('/reply/')!),
-          ),
-        );
-        grants.noteRulesVersion(version());
-        final decision = grants.decide(
-          _trajectory,
-          MakesWebRequests([_requestTo(_site, '/reply/abc')]),
-          _makeup(),
-        );
-        expect(decision, isA<Allow>());
-        expect((decision as Allow).grantedPathPrefixes, [
-          PathPrefix.parse('/reply/'),
-        ]);
-      },
+    final endpoint = RepliesUnderWebAddress(
+      AddressPrefix.of(_site, PathPrefix.parse('/reply/')!),
     );
 
-    test('denies a reply when no replyEndpoint was ever noted', () {
-      final grants = GrantsReaches();
-      grants.noteRulesVersion(version());
-      final decision = grants.decide(
-        _trajectory,
-        MakesWebRequests([_requestTo(_site, '/reply/abc')]),
-        _makeup(),
+    test("grants a request under the trajectory's own reply endpoint", () {
+      final grants = _grants(version: version(), replyEndpoint: endpoint);
+      final requests = [_postTo(_site, '/reply/abc')];
+      expect(
+        _grantedBy(
+          grants.onWebRequests(_trajectory, _makes(requests)),
+          requests,
+        ),
+        [_byRow('own-endpoint')],
       );
-      expect(decision, isA<Deny>());
     });
 
-    test(
-      'denies a reply to a path outside the noted replyEndpoint\'s prefix',
-      () {
-        final grants = GrantsReaches();
-        grants.noteTrajectoryStart(
+    test('refuses when the trajectory has no reply endpoint', () {
+      final grants = _grants(version: version());
+      expect(
+        grants.onWebRequests(
           _trajectory,
-          at: null,
-          replyEndpoint: RepliesUnderWebAddress(
-            AddressPrefix.of(_site, PathPrefix.parse('/reply/')!),
-          ),
-        );
-        grants.noteRulesVersion(version());
-        final decision = grants.decide(
+          _makes([_postTo(_site, '/reply/abc')]),
+        ),
+        _refusedNoRowCovers,
+      );
+    });
+
+    test("refuses a path outside the reply endpoint's prefix", () {
+      final grants = _grants(version: version(), replyEndpoint: endpoint);
+      expect(
+        grants.onWebRequests(
           _trajectory,
-          MakesWebRequests([_requestTo(_site, '/elsewhere/abc')]),
-          _makeup(),
-        );
-        expect(decision, isA<Deny>());
-      },
-    );
+          _makes([_postTo(_site, '/elsewhere/abc')]),
+        ),
+        _refusedNoRowCovers,
+      );
+    });
   });
 
-  group('decideReach: RepliesToOwnConversation', () {
-    final content = ReplyContent(text: ReplyText.parse('hi')!);
+  group('GrantsReaches.onReply', () {
+    final reply = RepliesToOwnConversation(
+      ReplyContent(text: ReplyText.parse('hi')!),
+    );
     final endpoint = RepliesUnderWebAddress(
       AddressPrefix.of(_site, PathPrefix.parse('/reply/')!),
     );
     RulesVersion version() => _rulesVersion(
       rules: [
         _webRequestsRow(
+          'own-endpoint',
           GrantToMakeWebRequests(
             ToOwnReplyEndpoint.of([_site])!,
             GoesAsSignIn(_signIn),
@@ -265,229 +284,175 @@ void main() {
       ],
     );
 
-    test(
-      'allows the reply, granted the trajectory\'s own endpoint, once it is '
-      'noted',
-      () {
-        final grants = GrantsReaches();
-        grants.noteTrajectoryStart(_trajectory, at: null, replyEndpoint: endpoint);
-        grants.noteRulesVersion(version());
-        final decision = grants.decide(
-          _trajectory,
-          RepliesToOwnConversation(content),
-          _makeup(),
-        );
-        expect(decision, isA<Allow>());
-        final allow = decision as Allow;
-        expect(allow.grantedReply, (to: endpoint, asSignIn: _signIn));
-        expect(allow.grantedPathPrefixes, isEmpty);
-      },
-    );
-
-    test('denies a reply when no replyEndpoint was ever noted', () {
-      final decision = decideReach(
-        _trajectory,
-        RepliesToOwnConversation(content),
-        _makeup(),
-        version: version(),
+    test("grants the reply as the row's sign-in, under that row", () {
+      final grants = _grants(version: version(), replyEndpoint: endpoint);
+      expect(
+        grants.onReply(_trajectory, reply),
+        isA<GrantReply>()
+            .having((g) => g.signIn, 'signIn', _signIn)
+            .having((g) => g.by, 'by', _byRow('own-endpoint')),
       );
-      expect(decision, isA<Deny>());
     });
 
-    test('denies a reply when no rule grants this endpoint\'s origin', () {
-      final decision = decideReach(
-        _trajectory,
-        RepliesToOwnConversation(content),
-        _makeup(),
-        version: _rulesVersion(),
-        replyEndpoint: endpoint,
-      );
-      expect(decision, isA<Deny>());
+    test('refuses when the trajectory has no reply endpoint', () {
+      final grants = _grants(version: version());
+      expect(grants.onReply(_trajectory, reply), isA<Refuse>());
+    });
+
+    test("refuses when no row grants the endpoint's origin", () {
+      final grants = _grants(version: _rulesVersion(), replyEndpoint: endpoint);
+      expect(grants.onReply(_trajectory, reply), isA<Refuse>());
     });
   });
 
-  group('decideReach: FetchesFromWeb', () {
-    test('grants the rule\'s own prefix, not the whole site', () {
-      final version = _rulesVersion(
-        rules: [
-          _fetchRow(
-            GrantToFetch(
-              FromAddressesUnder(AddressPrefix.of(_site, PathPrefix.parse('/docs/')!)),
-              GoesAsSignIn(_signIn),
-            ),
-          ),
-        ],
-      );
-      final decision = decideReach(
-        _trajectory,
-        FetchesFromWeb(
-          WebFetch(
-            _site,
-            path: WebPath.parse('/docs/page')!,
-            keep: BodyToKeep.none,
-            signIn: _signIn,
-          ),
-        ),
-        _makeup(),
-        version: version,
-      );
-      expect(decision, isA<Allow>());
-      expect(
-        (decision as Allow).grantedPathPrefixes,
-        [PathPrefix.parse('/docs/')],
-      );
-    });
-
-    test('denies a fetch under no matching grant', () {
-      final decision = decideReach(
-        _trajectory,
-        FetchesFromWeb(
-          WebFetch(_otherSite, keep: BodyToKeep.none, signIn: _signIn),
-        ),
-        _makeup(),
-        version: _rulesVersion(),
-      );
-      expect(decision, isA<Deny>());
-    });
-
-    test(
-      'a FromPathsMatching grant passes on the matched read\'s own '
-      'prefix, not the whole site (airlock_api#45)',
-      () {
-        final pattern = PathPattern.parse(
-          '/v1.0/drives/D/items/F:/{name}:/content',
-        )!;
-        final version = _rulesVersion(
+  group('GrantsReaches.onFetch', () {
+    test('grants a fetch under the row that covers its path', () {
+      final grants = _grants(
+        version: _rulesVersion(
           rules: [
             _fetchRow(
+              'docs',
+              GrantToFetch(
+                FromAddressesUnder(
+                  AddressPrefix.of(_site, PathPrefix.parse('/docs/')!),
+                ),
+                GoesAsSignIn(_signIn),
+              ),
+            ),
+          ],
+        ),
+      );
+      expect(
+        grants.onFetch(_trajectory, _fetch(_site, '/docs/page')),
+        isA<GrantFetch>().having((g) => g.by, 'by', _byRow('docs')),
+      );
+    });
+
+    test('refuses a fetch under no matching row', () {
+      final grants = _grants(version: _rulesVersion());
+      expect(
+        grants.onFetch(_trajectory, _fetch(_otherSite, '/')),
+        _refusedNoRowCovers,
+      );
+    });
+
+    test('a FromPathsMatching row grants a path its pattern matches and '
+        'refuses one it does not', () {
+      final pattern = PathPattern.parse(
+        '/v1.0/drives/D/items/F:/{name}:/content',
+      )!;
+      final grants = _grants(
+        version: _rulesVersion(
+          rules: [
+            _fetchRow(
+              'drive-file',
               GrantToFetch(
                 FromPathsMatching.of(_site, [pattern])!,
                 GoesAsSignIn(_signIn),
               ),
             ),
           ],
-        );
+        ),
+      );
 
-        final matched = decideReach(
+      expect(
+        grants.onFetch(
           _trajectory,
-          FetchesFromWeb(
-            WebFetch(
-              _site,
-              path: WebPath.parse(
-                '/v1.0/drives/D/items/F:/a.docx:/content',
-              )!,
-              keep: BodyToKeep.none,
-              signIn: _signIn,
-            ),
-          ),
-          _makeup(),
-          version: version,
-        );
-        expect(matched, isA<Allow>());
-        expect((matched as Allow).grantedPathPrefixes, [
-          PathPrefix.parse('/v1.0/drives/D/items/F:/a.docx:/'),
-        ]);
-
-        final unmatched = decideReach(
+          _fetch(_site, '/v1.0/drives/D/items/F:/a.docx:/content'),
+        ),
+        isA<GrantFetch>().having((g) => g.by, 'by', _byRow('drive-file')),
+      );
+      expect(
+        grants.onFetch(
           _trajectory,
-          FetchesFromWeb(
-            WebFetch(
-              _site,
-              path: WebPath.parse('/v1.0/drives/D/items/OTHER/content')!,
-              keep: BodyToKeep.none,
-              signIn: _signIn,
-            ),
-          ),
-          _makeup(),
-          version: version,
-        );
-        expect(unmatched, isA<Deny>());
-      },
-    );
+          _fetch(_site, '/v1.0/drives/D/items/OTHER/content'),
+        ),
+        _refusedNoRowCovers,
+      );
+    });
   });
 
-  group('decideReach: other reaches', () {
-    test(
-      'Reads/Writes are denied outright: no file driver to carry them out '
-      'yet (issue #65, J4), with no rule actually consulted — this reason '
-      'and attribution are what agent_loop reads off the logbook, so a '
-      'bare isA<Deny>() would pass just as well for an unrelated denial',
-      () {
-        final makeup = _makeup();
-        final reads = decideReach(_trajectory, Reads(RelativePath.root), makeup);
-        expect(reads, isA<Deny>());
-        expect((reads as Deny).why, 'no file driver on this machine');
-        expect(reads.by, DecidedBy.rules);
+  group('GrantsReaches: files, programs and model calls', () {
+    test('Reads and Writes are refused by the rules, saying there is no file '
+        'driver: agent_loop reads this reason off the logbook', () {
+      final grants = _grants();
+      final noFileDriver = isA<Refuse>()
+          .having((r) => r.reason.why, 'why', 'no file driver on this machine')
+          .having((r) => r.reason.by, 'by', DecidedBy.rules);
 
-        final writes = decideReach(
+      expect(
+        grants.onRead(_trajectory, const Reads(RelativePath.root)),
+        noFileDriver,
+      );
+      expect(
+        grants.onWrite(_trajectory, Writes(FileText(RelativePath.root, ''))),
+        noFileDriver,
+      );
+    });
+
+    test('Starts is granted by the makeup for a program it lists in '
+        'programsItMayRun, naming the admission', () {
+      final grants = _grants(
+        makeup: _makeup(
+          programsItMayRun: [ProgramName.parse('teams-reply-drawing')!],
+        ),
+      );
+      expect(
+        grants.onStart(
           _trajectory,
-          Writes(FileText(RelativePath.root, '')),
-          makeup,
-        );
-        expect(writes, isA<Deny>());
-        expect((writes as Deny).why, 'no file driver on this machine');
-        expect(writes.by, DecidedBy.rules);
-      },
-    );
+          Starts(ProgramName.parse('teams-reply-drawing')!, const Args([])),
+        ),
+        isA<GrantStart>().having(
+          (g) => g.by,
+          'by',
+          AllowedByMakeup(admission: _admission),
+        ),
+      );
+    });
 
-    test(
-      'Starts is granted for a program the makeup lists in programsItMayRun',
-      () {
-        final makeup = _makeup(
+    test('Starts is refused, naming the program, for one not in '
+        'programsItMayRun', () {
+      final grants = _grants(
+        makeup: _makeup(
           programsItMayRun: [ProgramName.parse('teams-reply-drawing')!],
-        );
-        expect(
-          decideReach(
-            _trajectory,
-            Starts(ProgramName.parse('teams-reply-drawing')!, const Args([])),
-            makeup,
-          ),
-          isA<Allow>(),
-        );
-      },
-    );
-
-    test(
-      'Starts is denied, naming the program, for a program not in '
-      'programsItMayRun',
-      () {
-        final makeup = _makeup(
-          programsItMayRun: [ProgramName.parse('teams-reply-drawing')!],
-        );
-        final decision = decideReach(
+        ),
+      );
+      expect(
+        grants.onStart(
           _trajectory,
           Starts(ProgramName.parse('dart')!, const Args([])),
-          makeup,
-        );
-        expect(decision, isA<Deny>());
-        expect((decision as Deny).why, contains('dart'));
-      },
-    );
+        ),
+        isA<Refuse>().having((r) => r.reason.why, 'why', contains('dart')),
+      );
+    });
 
-    test(
-      'CallsTheModel always goes out as the rules\' starting model today '
-      '(task 128: no module writes a settings choice yet)',
-      () {
-        final version = _rulesVersion(
+    test("CallsTheModel goes out as the rules' starting model when no choice "
+        'has been allowed', () {
+      final grants = _grants(
+        version: _rulesVersion(
           startingModel: ModelAndSignIn(
             signIn: ModelSignInName.parse('cam-teams')!,
             model: ModelName.parse('claude-opus-5-5')!,
           ),
-        );
-        final decision = decideReach(
+        ),
+      );
+      expect(
+        grants.onModelCall(
           _trajectory,
           CallsTheModel(
-            ModelCallNamingRequestEntry(request: fakeEntryId(Uint8List.fromList([1]))),
+            ModelRequestEntryId(request: fakeEntryId(Uint8List.fromList([1]))),
           ),
-          _makeup(),
-          version: version,
-        );
-        expect(decision, isA<Allow>());
-        final allow = decision as Allow;
-        expect(allow.grantedCall, isA<CallGoesAsStartingModel>());
-        final granted = allow.grantedCall as CallGoesAsStartingModel;
-        expect(granted.settings.signIn.name, 'cam-teams');
-      },
-    );
+        ),
+        isA<GrantModelCall>().having(
+          (g) => g.settings,
+          'settings',
+          isA<CallGoesAsStartingModel>().having(
+            (s) => s.settings.signIn.name,
+            'signIn',
+            'cam-teams',
+          ),
+        ),
+      );
+    });
   });
 }

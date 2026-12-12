@@ -62,16 +62,15 @@ final class LogbookServiceHarness {
     // expect to see everything written during the test, not just this
     // user's own send kinds.
     final senders = SenderTable.parse(
-      Uint8List.fromList(
-        utf8.encode('$me ${kinds.join(' ')}\nreads: $me *\n'),
-      ),
+      Uint8List.fromList(utf8.encode('$me ${kinds.join(' ')}\nreads: $me *\n')),
     );
     final socketPath = '${dir.path}/logbook.sock';
     final readSocketPath = withReadSocket
         ? '${dir.path}/logbook-read.sock'
         : null;
 
-    final journalDir = Directory('${dir.path}/logbook');
+    // Logbook.open opens only a folder that is already there.
+    final journalDir = Directory('${dir.path}/logbook')..createSync();
     final logbook = Logbook.open(journalDir)!;
     final service = await LogbookService.start(
       logbook,

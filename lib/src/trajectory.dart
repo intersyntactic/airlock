@@ -9,59 +9,53 @@ import 'dart:async';
 import 'package:is_airlock_api/is_airlock_api.dart';
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart';
 import 'package:is_file_request_vocabulary/is_file_request_vocabulary.dart';
+import 'package:is_logbook_format/is_logbook_format.dart' show WriteRefusal;
 import 'package:is_model_vocabulary/is_model_vocabulary.dart'
     show AsksTheModel, ModelAndSignIn, ModelReply, ReplyArriving;
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
+import 'package:is_pool_user_vocabulary/is_pool_user_vocabulary.dart' show Suit;
 import 'package:is_program_request_vocabulary/is_program_request_vocabulary.dart';
 import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart';
-import 'package:is_sign_in_vocabulary/is_sign_in_vocabulary.dart' show SignIn;
 import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
     show Origin, WebPath;
 import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart';
 
-/// Decides each action on a trajectory, and writes its decision to the
-/// logbook.
-///
-/// What intersyntactic's airlock implements (`Airlock`). It guards the
-/// drivers it is given, not the mission: an agent that joins a mission
-/// with its own drivers is decided, or not, by its own.
-abstract interface class DecidesActionsAndWritesToTheLogbook<R, P> {
-  /// Whether a driver may carry out an action of [trajectory]'s that would
-  /// do [reach], under [rules].
+/// Writes what the airlock decided about an action, and what became of it,
+/// to the logbook. Deciding itself is `is_airlock_api`'s own
+/// [ProposalToDecide.decided], called once per proposal before a
+/// [Trajectory] is ever reached — a [Trajectory] only carries out what it
+/// is handed.
+abstract interface class DecidesActionsAndWritesToTheLogbook {
+  /// Keeps [decision] in the logbook, returning null. An action's driver
+  /// is reached only once its decision is kept.
   ///
-  /// Given the reach, not the action, so the decision is about exactly what
-  /// the logbook keeps: for a [MakesWebRequests], every request it sends, each to be
-  /// granted by its origin, sign-in and path together. Given the trajectory,
-  /// so the airlock can read what holds for it now from its chain, such as
-  /// the bot leased to it, at the moment of deciding; the decision names
-  /// each entry it read in [Decision.reliedOn].
-  Future<Decision> decide(TrajectoryId trajectory, Reach reach, R makeup);
-
-  /// Keeps [decision] in the logbook. An action's driver is reached only
-  /// once its decision is kept; an error thrown here ends the call.
-  Future<void> writeDecision(AirlockDecisionOnAction<P> decision);
+  /// Returns the logbook's refusal instead when it means no decision on
+  /// this proposal can ever be kept: it already has one, or its trajectory
+  /// or mission has ended. Any other error thrown here ends the call.
+  Future<WriteRefusal?> writeDecision(AirlockDecisionOnAction decision);
 
   /// Keeps in the logbook what the action [decision] was about came to:
   /// [result], what it ran to or why it was refused, which [resultAsJson]
   /// holds as its program's codec writes it. The action's continuation sees
   /// [result] only once it is kept; an error thrown here ends the call.
   Future<void> writeResult(
-    AirlockDecisionOnAction<P> decision,
-    Outcome<Object?> result, {
+    AirlockDecisionOnAction decision,
+    Outcome<Object> result, {
     required Object? resultAsJson,
   });
 
   /// Keeps [decision]'s grant to the file driver for [suit]: a new
   /// [fileRequestGrantedKind] entry extending its chain, naming [request]
-  /// (`is_file_request_vocabulary`'s own [encodeFileRequest]) and [suit],
-  /// so the driver serving it can filter on that one field. An allowed
-  /// [Reads] or [Writes] takes this path instead of [writeResult]'s: the
-  /// grant names no result, since the file driver carries the request out
-  /// and writes the real outcome itself (file_driver's own design,
+  /// (as `is_file_request_vocabulary`'s own [FileRequest.toJson] writes it)
+  /// and [suit], so the driver serving it can filter on that one field. An
+  /// allowed
+  /// read or write takes this path instead of [writeResult]'s: the grant
+  /// names no result, since the file driver carries the request out and
+  /// writes the real outcome itself (file_driver's own design,
   /// "file-grants-through-the-logbook"). An error thrown here ends the
   /// call, same as [writeDecision].
   Future<void> writeFileGrant(
-    AirlockDecisionOnAction<P> decision,
+    AirlockDecisionOnAction decision,
     Suit suit,
     FileRequest request,
   );
@@ -94,23 +88,20 @@ Object? fileRequestGrantedToJson(
   EntryId proposed,
   Suit suit,
   FileRequest request,
-) => {
-  'proposed': proposed.hex,
-  'suit': suit.name,
-  'request': encodeFileRequest(request),
-};
+) => {'proposed': proposed.hex, 'suit': suit.name, 'request': request.toJson()};
 
-/// One agent's own trajectory: the line its actions are proposed on, with
-/// rules [R] that say what it may do, and places [P] that say where in a
-/// turn each entry happened.
+/// One agent's own trajectory: the line its actions are proposed on.
 ///
 /// Its drivers are those it was given, acting for the path, each wherever
-/// it runs. They are reached only by an action proposed at its crux, so
-/// every such action passes its airlock.
+/// it runs. They are reached only by a decision already made for this
+/// trajectory's own crux — deciding is `is_airlock_api`'s own
+/// [ProposalToDecide.decided], called before [consider] is ever reached, so
+/// every allow this carries out already names exactly what runs.
 ///
 /// [webAddressReplies] and [pinnedBodyReplies] are the modules' writers
-/// that draw a reply's web requests, for each kind of reply endpoint; a
-/// reply to an endpoint this trajectory has no writer for runs nothing.
+/// that [consider] reads back the response id of an already-drawn reply
+/// with, for each kind of reply endpoint; a reply to an endpoint this
+/// trajectory has no writer for runs nothing.
 ///
 /// [suitIsServing] is the airlock service's own live state (which suits a
 /// `file-driver-serving` entry names, not yet matched by a
@@ -118,12 +109,11 @@ Object? fileRequestGrantedToJson(
 /// time rather than assumed: a grant with no driver to answer it would
 /// leave the loop waiting forever, same stall as
 /// https://github.com/intersyntactic/airlock/issues/65.
-final class Trajectory<R, P> {
+final class Trajectory {
   Trajectory({
     required this.id,
     required this._drivers,
     required this._airlock,
-    required this.makeup,
     required this.suit,
     required this._suitIsServing,
     this._webAddressReplies,
@@ -136,23 +126,22 @@ final class Trajectory<R, P> {
 
   /// Names this trajectory in every entry written for it.
   final TrajectoryId id;
-  final R makeup;
 
   /// The OS user this path's programs run as: the airlock service gives the
   /// path a program driver that runs as it. One per path, kept for the
   /// path's life.
   final Suit suit;
 
-  final DecidesActionsAndWritesToTheLogbook<R, P> _airlock;
+  final DecidesActionsAndWritesToTheLogbook _airlock;
   final Drivers _drivers;
-  final _decisions = StreamController<AirlockDecisionOnAction<P>>.broadcast(
+  final _decisions = StreamController<AirlockDecisionOnAction>.broadcast(
     sync: true,
   );
   final _results =
       StreamController<
-        ({AirlockDecisionOnAction<P> decision, Outcome<Object?> result})
+        ({AirlockDecisionOnAction decision, Outcome<Object> result})
       >.broadcast(sync: true);
-  final _underway = StreamController<Underway<P>>.broadcast(sync: true);
+  final _underway = StreamController<Underway>.broadcast(sync: true);
   bool _stopped = false;
 
   /// Refuses every action on this trajectory whose driver has not yet been
@@ -163,81 +152,67 @@ final class Trajectory<R, P> {
   bool get stopped => _stopped;
 
   /// Each decision once the logbook has kept it.
-  Stream<AirlockDecisionOnAction<P>> get decisions => _decisions.stream;
+  Stream<AirlockDecisionOnAction> get decisions => _decisions.stream;
 
   /// Each action's result, or why it was refused, once the logbook has kept
-  /// it, with the decision it follows. An allowed [Reads] or [Writes] with
-  /// a serving driver never appears here: its decision is granted to the
+  /// it, with the decision it follows. An allowed read or write with a
+  /// serving driver never appears here: its decision is granted to the
   /// file driver instead, and [decisions] is the only stream that sees it.
   /// One with no driver serving its suit appears here as [NothingRan], the
   /// same as a [Deny].
-  Stream<({AirlockDecisionOnAction<P> decision, Outcome<Object?> result})>
+  Stream<({AirlockDecisionOnAction decision, Outcome<Object> result})>
   get results => _results.stream;
 
   /// What drivers report while actions are underway: for a live view, and
   /// never written to the logbook.
-  Stream<Underway<P>> get underway => _underway.stream;
+  Stream<Underway> get underway => _underway.stream;
 
-  Future<Outcome<O>> _consider<I, O>(
-    Program<I, O> program,
-    I input,
-    P place, {
-    required EntryId proposed,
-  }) async {
-    const stoppedByPerson = Deny(RefusedByPerson('stopped'));
-    final reach = program.reachOf(input);
-    var decision = stopped
-        ? stoppedByPerson
-        : await _airlock.decide(id, reach, makeup);
-    // A stop that came while the airlock decided still wins.
-    if (stopped) decision = stoppedByPerson;
-    final decided = AirlockDecisionOnAction(
-      id,
-      place,
-      reach,
-      decision,
-      proposed: proposed,
-    );
-    await _airlock.writeDecision(decided);
-    _decisions.add(decided);
-    if (decision case Allow()) {
-      final fileRequest = _fileRequestFor(reach);
-      if (fileRequest != null) {
-        if (_suitIsServing(suit)) {
-          // A file action takes its own path, not carriedOutBy's: the
-          // file driver runs as the suit's own user, reached only
-          // through the logbook, so this writes the grant and returns,
-          // with no result of its own (file_driver's own design,
-          // "file-grants-through-the-logbook").
-          await _airlock.writeFileGrant(decided, suit, fileRequest);
-          return NothingRan(
-            'granted to the file driver; its outcome follows on the logbook',
-          );
-        }
-        // No driver is serving this suit — granting would leave the loop
-        // waiting forever, the stall in airlock issue #65. Answered the
-        // same way a Deny would be, through the ordinary result path
-        // below, rather than through a grant nothing will ever take.
-        final Outcome<O> result = NothingRan('no file driver is serving $suit');
-        await _written(decided, result, program);
-        return result;
-      }
+  /// [decided] — already decided, by `is_airlock_api`'s own
+  /// [ProposalToDecide.decided] — written to the logbook, and, if it
+  /// allows an action, carried out by this trajectory's drivers. Its
+  /// decision and its result both name [decided]'s own [proposed] entry.
+  /// The one way an action reaches this trajectory's drivers.
+  ///
+  /// Returns null, or the logbook's refusal when it will never keep a
+  /// decision on this proposal; then nothing runs and nothing more is
+  /// written.
+  Future<WriteRefusal?> consider(AirlockDecisionOnAction decided) async {
+    if (await _airlock.writeDecision(decided) case final refused?) {
+      return refused;
     }
-    final Outcome<O> result;
+    _decisions.add(decided);
+    final decision = decided.decision;
+    final fileRequest = _fileRequestFor(decision);
+    if (fileRequest != null) {
+      if (_suitIsServing(suit)) {
+        // A file action takes its own path, not carriedOutBy's: the
+        // file driver runs as the suit's own user, reached only
+        // through the logbook, so this writes the grant and returns,
+        // with no result of its own (file_driver's own design,
+        // "file-grants-through-the-logbook").
+        await _airlock.writeFileGrant(decided, suit, fileRequest);
+        return null;
+      }
+      // No driver is serving this suit — granting would leave the loop
+      // waiting forever, the stall in airlock issue #65. Answered the
+      // same way a Deny would be, through the ordinary result path
+      // below, rather than through a grant nothing will ever take.
+      await _written(decided, NothingRan('no file driver is serving $suit'));
+      return null;
+    }
+    final Outcome<Object> result;
     try {
       result = switch (decision) {
         Deny(:final why) => NothingRan(why),
-        final Allow allowed =>
-          await program.carriedOutBy(
+        final Allow<Object> allowed =>
+          await allowed.carryOut(
                 _ProgramsFor(
                   this,
-                  allowed,
                   (progress) =>
-                      _underway.add(Underway(id, place, reach, progress)),
+                      _underway.add(Underway(id, decided.place, progress)),
                 ),
-                input,
               ) ??
-              NothingRan('this machine cannot run ${program.name}'),
+              const NothingRan('this machine cannot run it'),
       };
     } catch (thrown) {
       // A driver that throws may have reached the world first, so its
@@ -245,51 +220,34 @@ final class Trajectory<R, P> {
       // call.
       await _written(
         decided,
-        StoppedPartway<O>(why: 'the driver threw: $thrown', done: null),
-        program,
+        StoppedPartway<Object>(why: 'the driver threw: $thrown', done: null),
       );
       rethrow;
     }
-    await _written(decided, result, program);
-    return result;
+    await _written(decided, result);
+    return null;
   }
 
-  Future<void> _written<I, O>(
-    AirlockDecisionOnAction<P> decided,
-    Outcome<O> result,
-    Program<I, O> program,
+  Future<void> _written(
+    AirlockDecisionOnAction decided,
+    Outcome<Object> result,
   ) async {
-    await _airlock.writeResult(
-      decided,
-      result,
-      resultAsJson: program.outcomeToJson(result),
-    );
+    final resultAsJson = switch (decided.decision) {
+      final Allow<Object> allowed => allowed.outcomeToJson(result),
+      Deny() => result.toJson((_) => null),
+    };
+    await _airlock.writeResult(decided, result, resultAsJson: resultAsJson);
     _results.add((decision: decided, result: result));
   }
-
-  /// [proposal], the logbook entry [proposed] on this path's chain,
-  /// considered at [place]: decided and written to the logbook, and carried
-  /// out by a driver if it is allowed. Its decision and its result both
-  /// name [proposed]. The one way an action reaches this trajectory's
-  /// drivers.
-  Future<void> consider(
-    ActionProposedByAgentLoop proposal,
-    P place, {
-    required EntryId proposed,
-  }) => proposal.open(
-    <I, O>(program, input) =>
-        _consider(program, input, place, proposed: proposed),
-  );
 }
 
-/// What a driver reported, [progress], while the action doing [reach] was
-/// underway at [place] on the trajectory named [trajectoryId].
-final class Underway<P> {
-  const Underway(this.trajectoryId, this.place, this.reach, this.progress);
+/// What a driver reported, [progress], while the allow at [place] on the
+/// trajectory named [trajectoryId] was underway.
+final class Underway {
+  const Underway(this.trajectoryId, this.place, this.progress);
 
   final TrajectoryId trajectoryId;
-  final P place;
-  final Reach reach;
+  final PlaceInTrajectory place;
   final DriverProgress progress;
 }
 
@@ -321,14 +279,16 @@ typedef Drivers = ({
   AsksTheModel? model,
 });
 
-/// [CarriesOutEachProgram] for one decided, allowed action on [_trajectory]:
-/// built fresh per [Trajectory._consider] call, since the contract's
-/// interface carries none of [_allowed] or [_report] itself.
+/// [CarriesOutEachProgram] for one decided action on [_trajectory]: built
+/// fresh per [Trajectory.consider] call. Every method is handed exactly
+/// what runs — a [GrantedRequest], a [CallSettingsGranted], a
+/// [GrantedReply] — by the [Allow] case that calls it, already bound to
+/// its redirect rule or endpoint at decide time, so nothing here re-checks
+/// or rebinds a grant; it only dispatches to the matching driver.
 final class _ProgramsFor implements CarriesOutEachProgram {
-  const _ProgramsFor(this._trajectory, this._allowed, this._report);
+  const _ProgramsFor(this._trajectory, this._report);
 
-  final Trajectory<Object?, Object?> _trajectory;
-  final Allow _allowed;
+  final Trajectory _trajectory;
   final void Function(DriverProgress progress) _report;
 
   @override
@@ -353,94 +313,59 @@ final class _ProgramsFor implements CarriesOutEachProgram {
 
   @override
   Future<Outcome<List<WebResponse>>>? makeWebRequests(
-    List<ProposedRequest> requests,
+    List<GrantedRequest> requests,
   ) => switch (_trajectory._drivers.web) {
     null => null,
-    final web => switch (_granted(requests, _allowed)) {
-      NothingRan(:final why) ||
-      StoppedPartway(:final why) => Future.value(NothingRan(why)),
-      Ran(output: final granted) => _send(web, granted),
-    },
+    final web => _send(web, requests),
   };
 
   @override
-  Future<Outcome<WebResponse>>? fetchFromWeb(WebFetch fetch) =>
-      switch (_trajectory._drivers.web) {
-        null => null,
-        final web => switch (_granted([
-          ProposedRequest(
-            fetch.origin,
-            path: fetch.path,
-            signIn: fetch.signIn,
-            keep: fetch.keep,
-          ),
-        ], _allowed)) {
-          NothingRan(:final why) ||
-          StoppedPartway(:final why) => Future.value(NothingRan(why)),
-          Ran(:final output) => web.carryOutWebRequest(output.single),
-        },
-      };
+  Future<Outcome<WebResponse>>? fetchFromWeb(GrantedRequest fetch) =>
+      _trajectory._drivers.web?.carryOutWebRequest(fetch);
 
   @override
-  Future<Outcome<ModelReply>>? askTheModel(ModelCallNamingRequestEntry call) =>
-      switch ((_trajectory._drivers.model, _allowed.grantedCall)) {
-        (null, _) => null,
-        (_, null) => Future.value(
-          const NothingRan('allowed with no call settings granted'),
-        ),
-        (final driver?, final granted?) => _ask(
-          driver,
-          _trajectory,
-          call,
-          granted.settings,
-          _report,
-        ),
-      };
+  Future<Outcome<ModelReply>>? askTheModel(
+    ModelRequestEntryId call,
+    CallSettingsGranted granted,
+  ) => switch (_trajectory._drivers.model) {
+    null => null,
+    final driver => _ask(driver, _trajectory, call, granted.settings, _report),
+  };
 
   @override
   Future<Outcome<List<PostedMessage>>>? replyToOwnConversation(
-    ReplyContent content,
-  ) {
-    final granted = _allowed.grantedReply;
-    if (granted == null) {
-      return Future.value(const NothingRan('allowed with no reply granted'));
-    }
-    final (to: endpoint, :asSignIn) = granted;
-    return switch (endpoint) {
-      final RepliesUnderWebAddress to => switch (_trajectory._drivers.web) {
+    GrantedReply granted,
+  ) => switch (granted) {
+    GrantedReplyUnderWebAddress(to: final to, requests: final requests) =>
+      switch (_trajectory._drivers.web) {
         null => null,
         final web => switch (_trajectory._webAddressReplies) {
           null => null,
-          final writer => _postReply(
-            to,
-            asSignIn,
-            writer.draw(to, _trajectory.id, content),
+          final writer => _sendReply(
             web,
+            requests,
             writer.posted,
             (id) => PostedUnderWebAddress.answering(to, id),
           ),
         },
       },
-      final RepliesWithPinnedBodyFields to =>
-        switch (_trajectory._drivers.web) {
+    GrantedReplyWithPinnedBody(to: final to, requests: final requests) =>
+      switch (_trajectory._drivers.web) {
+        null => null,
+        final web => switch (_trajectory._pinnedBodyReplies?.writerFor(to)) {
           null => null,
-          final web => switch (_trajectory._pinnedBodyReplies?.writerFor(to)) {
-            null => null,
-            final writer => _postReply(
-              to,
-              asSignIn,
-              writer.draw(to, _trajectory.id, content),
-              web,
-              writer.posted,
-              (id) => PostedWithPinnedBodyFields.answering(to, id),
-            ),
-          },
+          final writer => _sendReply(
+            web,
+            requests,
+            writer.posted,
+            (id) => PostedWithPinnedBodyFields.answering(to, id),
+          ),
         },
-      // No driver carries out a reply sent through a driver yet: airlock has
-      // no driver for RepliesThroughDriverToAddress's Drivers slot today.
-      RepliesThroughDriverToAddress() => null,
-    };
-  }
+      },
+    // No driver carries out a reply sent through a driver yet: airlock has
+    // no driver for RepliesThroughDriverToAddress's Drivers slot today.
+    GrantedReplyThroughDriver() => null,
+  };
 }
 
 /// [writers], each claiming the addresses it writes replies to, so the
@@ -484,8 +409,8 @@ final class PinnedBodyReplyWriters {
 /// driver is reached.
 Future<Outcome<ModelReply>> _ask(
   AsksTheModel driver,
-  Trajectory<Object?, Object?> trajectory,
-  ModelCallNamingRequestEntry call,
+  Trajectory trajectory,
+  ModelRequestEntryId call,
   ModelAndSignIn settings,
   void Function(DriverProgress progress) report,
 ) async {
@@ -540,38 +465,20 @@ Future<Outcome<ModelReply>> _ask(
   };
 }
 
-/// [reach] as the request a file grant names, when it is a [Reads] or
-/// [Writes]; null for every other reach, which takes the ordinary
-/// carriedOutBy path instead.
-FileRequest? _fileRequestFor(Reach reach) => switch (reach) {
-  Reads(:final path, as: ReadsAs.text) => ReadFileRequest(path),
-  Reads(:final path, as: ReadsAs.bytes) => ReadFileBytesRequest(path),
-  Writes(:final file) => WriteFileRequest(file),
-  Starts() ||
-  MakesWebRequests() ||
-  FetchesFromWeb() ||
-  RepliesToOwnConversation() ||
-  CallsTheModel() => null,
+/// [decision] as the request a file grant names, when it is an allowed
+/// read or write; null for every other decision, which takes the ordinary
+/// [Allow.carryOut] path instead.
+FileRequest? _fileRequestFor(Decision decision) => switch (decision) {
+  AllowedRead(:final path) => ReadFileRequest(path),
+  AllowedReadBytes(:final path) => ReadFileBytesRequest(path),
+  AllowedWrite(:final file) => WriteFileRequest(file),
+  Deny() ||
+  AllowedStart() ||
+  AllowedWebRequests() ||
+  AllowedFetch() ||
+  AllowedModelCall() ||
+  AllowedReply() => null,
 };
-
-/// [name]'s value in [headers], matched without regard to case, as HTTP
-/// header names are; null when [headers] has none, or more than one does.
-/// `ProposedRequest`'s own constructor (is_web_request_vocabulary 0.1.1's
-/// `validatedHeaders`) already refuses two names that fold to the same one,
-/// so this is a second line of defence, not the only one: whichever the
-/// sending driver would keep is never this map's first entry to say, so an
-/// ambiguous header must read as none at all, not as a guess.
-String? _header(Map<String, String> headers, String name) {
-  String? found;
-  var matches = 0;
-  for (final MapEntry(key: key, value: value) in headers.entries) {
-    if (key.toLowerCase() == name.toLowerCase()) {
-      found = value;
-      matches++;
-    }
-  }
-  return matches == 1 ? found : null;
-}
 
 /// The body of [entry], which must belong to [trajectory] and be of [kind],
 /// as [DecidesActionsAndWritesToTheLogbook.entryOn] reads it; or
@@ -579,7 +486,7 @@ String? _header(Map<String, String> headers, String name) {
 /// kind is checked, since a loop may write a body of any shape under its
 /// own kinds on its own chain.
 Future<Outcome<String>> _bodyOf(
-  Trajectory<Object?, Object?> trajectory,
+  Trajectory trajectory,
   EntryId entry,
   String kind,
 ) async => switch (await trajectory._airlock.entryOn(trajectory.id, entry)) {
@@ -590,69 +497,28 @@ Future<Outcome<String>> _bodyOf(
   ),
 };
 
-/// Sends [drawn], the requests a writer drew for a reply to [to], as
-/// [signIn], in order, and reads what each posted with [posted], each id
-/// made a [PostedMessage] by [answer].
+/// Sends [requests], already drawn and granted for a reply, in order, and
+/// reads what each posted with [posted], each id made a [PostedMessage] by
+/// [answer].
 ///
-/// Nothing is sent unless every request goes to an address [to] admits,
-/// names no sign-in of its own, and — for a [RepliesWithPinnedBodyFields],
-/// whose address alone never confines a reply to its conversation — has a
-/// body [to] admits too, read exactly as it will be sent: the request's own
-/// `content-type` header and its body bytes as text, never a re-encoded
-/// copy. A missing `content-type` is a refusal, the same as a body that
-/// doesn't admit: fail-closed. It stops at the first request that did not
-/// post: [NothingRan] when that was the first and the server said nothing
-/// posted; otherwise [StoppedPartway], with `done` the messages that
-/// posted, and its `why` naming a message whose fate is unknown.
-Future<Outcome<List<PostedMessage>>> _postReply<Id>(
-  WebReplyEndpoint to,
-  SignIn signIn,
-  List<ProposedRequest> drawn,
+/// Every request was already checked against its endpoint and bound to its
+/// sign-in when the reply was decided (`is_airlock_api`'s own
+/// [GrantedReplyUnderWebAddress.of] / [GrantedReplyWithPinnedBody.of]), so
+/// nothing here re-validates an address, a body or a sign-in. It stops at
+/// the first request that did not post: [NothingRan] when that was the
+/// first and the server said nothing posted; otherwise [StoppedPartway],
+/// with `done` the messages that posted, and its `why` naming a message
+/// whose fate is unknown.
+Future<Outcome<List<PostedMessage>>> _sendReply<Id>(
   CarriesOutWebRequests web,
+  List<GrantedRequest> requests,
   Outcome<Id> Function(WebResponse response) posted,
   PostedMessage Function(Id id) answer,
 ) async {
-  if (drawn.isEmpty) return const NothingRan('the reply drew no requests');
-  for (final (i, request) in drawn.indexed) {
-    final at = 'request ${i + 1} of ${drawn.length}';
-    if (!to.admitsAddress(request.origin, request.path)) {
-      return NothingRan(
-        '$at: ${request.origin}${request.path.value} is not the reply '
-        "endpoint's address",
-      );
-    }
-    if (to case RepliesWithPinnedBodyFields pinned) {
-      final contentType = _header(request.headers, 'content-type');
-      final body = request.body;
-      if (contentType == null ||
-          body == null ||
-          !pinned.admitsBody(contentType: contentType, body: body)) {
-        return NothingRan(
-          "$at: its content-type or body is not the reply endpoint's "
-          'conversation',
-        );
-      }
-    }
-    if (request.signIn != null) {
-      return NothingRan('$at: names its own sign-in');
-    }
-  }
   final done = <PostedMessage>[];
-  for (final request in drawn) {
-    final at = 'message ${done.length + 1} of ${drawn.length}';
-    final granted = GrantedRequest.under(
-      ProposedRequest(
-        request.origin,
-        method: request.method,
-        path: request.path,
-        signIn: signIn,
-        headers: request.headers,
-        body: request.body,
-        keep: request.keep,
-      ),
-      to.redirectsStayUnder,
-    );
-    final Outcome<Id> read = switch (await web.carryOutWebRequest(granted)) {
+  for (final request in requests) {
+    final at = 'message ${done.length + 1} of ${requests.length}';
+    final Outcome<Id> read = switch (await web.carryOutWebRequest(request)) {
       Ran(output: final response) => posted(response),
       final NothingRan nothing => nothing,
       StoppedPartway(:final why) => StoppedPartway(why: why, done: null),
@@ -672,33 +538,6 @@ Future<Outcome<List<PostedMessage>>> _postReply<Id>(
     }
   }
   return Ran(done);
-}
-
-/// Each of [requests] granted under its prefix in [allowed], in order; or
-/// refused when [allowed] has not exactly one prefix per request, or one
-/// doesn't cover its request's path, so nothing is sent unbounded.
-Outcome<List<GrantedRequest>> _granted(
-  List<ProposedRequest> requests,
-  Allow allowed,
-) {
-  final prefixes = allowed.grantedPathPrefixes;
-  if (prefixes.length != requests.length) {
-    return NothingRan(
-      'allowed with ${prefixes.length} granted path prefixes '
-      'for ${requests.length} requests',
-    );
-  }
-  final granted = <GrantedRequest>[];
-  for (final (i, request) in requests.indexed) {
-    if (!prefixes[i].covers(request.path)) {
-      return NothingRan(
-        'request ${i + 1}: ${request.path.value} is not under '
-        'its granted prefix ${prefixes[i]}',
-      );
-    }
-    granted.add(GrantedRequest.under(request, prefixes[i]));
-  }
-  return Ran(granted);
 }
 
 /// Sends [requests] to [web], exactly these, in order, stopping at the
@@ -722,16 +561,25 @@ Future<Outcome<List<WebResponse>>> _send(
         );
       case StoppedPartway(:final why, done: final WebResponse response):
         return StoppedPartway(why: '$at: $why', done: [...responses, response]);
-      case Ran(output: final response)
-          when response.status < 200 || response.status > 299:
+      case Ran(output: final SuccessfulResponse response):
+        responses.add(response);
+      case Ran(output: final response):
         return StoppedPartway(
-          why: '$at: ${response.status} ${response.refusedBecause ?? ''}'
-              .trimRight(),
+          why: '$at: ${_responseRefusal(response)}',
           done: [...responses, response],
         );
-      case Ran(output: final response):
-        responses.add(response);
     }
   }
   return Ran(responses);
 }
+
+/// Why [response] — never a [SuccessfulResponse], checked before this is
+/// called — stopped the send: its status, and the site's own words for why
+/// when it gave any, or which redirect the driver declined to follow.
+String _responseRefusal(WebResponse response) => switch (response) {
+  SuccessfulResponse() => '${response.status}',
+  UnsuccessfulResponse(:final status, :final refusedBecause) =>
+    refusedBecause == null ? '$status' : '$status $refusedBecause',
+  RedirectNotFollowedResponse(:final status, :final notFollowed) =>
+    '$status redirect not followed ($notFollowed)',
+};

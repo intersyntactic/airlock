@@ -7,6 +7,8 @@ import 'package:is_airlock/is_airlock.dart';
 import 'package:is_logbook_client/is_logbook_client.dart';
 import 'package:is_logbook_format/is_logbook_format.dart' show Kind;
 import 'package:is_shapes/is_shapes.dart' show MissionId;
+import 'package:is_unix_socket_user_check/is_unix_socket_user_check.dart'
+    show UserId;
 import 'package:test/test.dart';
 
 import 'fake_ids.dart';
@@ -123,11 +125,7 @@ Future<(EntryId, TrajectoryId, MissionId)> _propose(
     seed,
   );
   final proposedBody = Uint8List.fromList(
-    // [turn, intent, action]: the one PlaceInTrajectory shape this test
-    // can build without its library-private wire tags for the other two.
-    // Not 'read': an allowed Reads now takes the file grant path (task
-    // 100), which writes no outcomeOfProposedAction entry for _awaitAnswer
-    // to find.
+    // [step, intent, action]: a place for an action the loop proposed.
     utf8.encode(
       jsonEncode({
         'program': 'start',
@@ -202,6 +200,10 @@ Future<({EntryId proposed, Object? result})?> _awaitAnswer(
   return null;
 }
 
+/// Every ruling a refusal: a refused proposal is still answered with an
+/// outcome, which is all draining needs to observe.
+const _refused = Refuse(RefusedByRules('refused by this test'));
+
 void main() {
   late LogbookServiceHarness harness;
   final realUid = int.parse(
@@ -234,107 +236,114 @@ void main() {
     await harness.stop();
   });
 
-  test(
-    'a drain signal stops new proposals from being considered, without '
-    'disturbing one already answered (task 39, Nick\'s fix 24 Nov)',
-    () async {
-      final drain = StreamController<void>();
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
+  test('a drain signal stops new proposals from being considered, without '
+      'disturbing one already answered', () async {
+    final drain = StreamController<void>();
+    final entryIndex = EntryIndex();
+    final airlock = Airlock(
+      LogbookClient(harness.socketPath),
+      entryOn: entryIndex.entryOn,
+    );
 
-      final serviceDone = runAirlockService(
-        subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
-        airlock: airlock,
-        driversFor: (_) =>
-            const (files: null, programs: null, web: null, model: null),
-        proposalsEnabled: true,
-        entryIndex: entryIndex,
-        writeRejection: airlock.writeRejection,
-        writeLogbookEntry: airlock.writeLogbookEntry,
-        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-        say: (_) {},
-        drainOn: drain.stream,
-      );
+    final serviceDone = runAirlockService(
+      subscribe: () => LogbookReader(harness.readSocketPath!).subscribe(),
+      airlock: airlock,
+      driversFor: (_) =>
+          const (files: null, programs: null, web: null, model: null),
+      proposalsEnabled: true,
+      entryIndex: entryIndex,
+      writeRefusal: airlock.writeRefusal,
+      writeLogbookEntry: airlock.writeLogbookEntry,
+      writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+      writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+      writeOutcomeExtending: airlock.writeOutcomeExtending,
+      say: (_) {},
+      modelDriverOf: (_) => null,
+      onRead: (_, _) => _refused,
+      onWrite: (_, _) => _refused,
+      onStart: (_, _) => _refused,
+      onWebRequests: (_, _) => _refused,
+      onFetch: (_, _) => _refused,
+      onModelCall: (_, _) => _refused,
+      onReply: (_, _) => _refused,
+      drainOn: drain.stream,
+    );
 
-      final writer = LogbookWriter(harness.socketPath);
-      final (before, beforeTrajectory, beforeMission) = await _propose(
-        writer,
-        'before',
-      );
-      final beforeAnswer = await _awaitAnswer(harness, before);
-      expect(
-        beforeAnswer,
-        isNotNull,
-        reason: 'a proposal before draining should still answer',
-      );
-      await _close(writer, beforeTrajectory, beforeMission);
+    final writer = LogbookWriter(harness.socketPath);
+    final (before, beforeTrajectory, beforeMission) = await _propose(
+      writer,
+      'before',
+    );
+    final beforeAnswer = await _awaitAnswer(harness, before);
+    expect(
+      beforeAnswer,
+      isNotNull,
+      reason: 'a proposal before draining should still answer',
+    );
+    await _close(writer, beforeTrajectory, beforeMission);
 
-      drain.add(null);
-      await drain.close();
-      await serviceDone.timeout(
-        const Duration(seconds: 2),
-        onTimeout: () => fail('runAirlockService did not exit after draining'),
-      );
+    drain.add(null);
+    await drain.close();
+    await serviceDone.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => fail('runAirlockService did not exit after draining'),
+    );
 
-      final (after, _, _) = await _propose(writer, 'after');
-      final afterAnswer = await _awaitAnswer(
-        harness,
-        after,
-        timeout: const Duration(milliseconds: 300),
-      );
-      expect(
-        afterAnswer,
-        isNull,
-        reason: 'a proposal after draining should never be considered',
-      );
-    },
-  );
+    final (after, _, _) = await _propose(writer, 'after');
+    final afterAnswer = await _awaitAnswer(
+      harness,
+      after,
+      timeout: const Duration(milliseconds: 300),
+    );
+    expect(
+      afterAnswer,
+      isNull,
+      reason: 'a proposal after draining should never be considered',
+    );
+  });
 
-  test(
-    'the logbook subscription ending cleanly ends the service, even with '
-    'no drain signal (relay-4b\'s review: StreamGroup.merge never ends '
-    'while drainOn\'s default is still open, leaving the service reading '
-    'nothing forever instead of exiting for systemd to restart)',
-    () async {
-      final entryIndex = EntryIndex();
-      final airlock = Airlock<TrajectoryMakeup, PlaceInTrajectory>(
-        LogbookClient(harness.socketPath),
-        decide: (trajectory, reach, rules) => const Allow.withNoPaths(by: null),
-        entryOn: entryIndex.entryOn,
-      );
-      // Never fires: proves the service doesn't need a drain signal to
-      // notice its subscription has ended.
-      final neverDrains = StreamController<void>();
-      addTearDown(neverDrains.close);
+  test('the logbook subscription ending cleanly ends the service, even with '
+      'no drain signal (relay-4b\'s review: StreamGroup.merge never ends '
+      'while drainOn\'s default is still open, leaving the service reading '
+      'nothing forever instead of exiting for systemd to restart)', () async {
+    final entryIndex = EntryIndex();
+    final airlock = Airlock(
+      LogbookClient(harness.socketPath),
+      entryOn: entryIndex.entryOn,
+    );
+    // Never fires: proves the service doesn't need a drain signal to
+    // notice its subscription has ended.
+    final neverDrains = StreamController<void>();
+    addTearDown(neverDrains.close);
 
-      final serviceDone = runAirlockService(
-        subscribe: () => Stream<Subscribed>.empty(),
-        airlock: airlock,
-        driversFor: (_) =>
-            const (files: null, programs: null, web: null, model: null),
-        proposalsEnabled: true,
-        entryIndex: entryIndex,
-        writeRejection: airlock.writeRejection,
-        writeLogbookEntry: airlock.writeLogbookEntry,
-        writeFileGrantOutcome: airlock.writeFileGrantOutcome,
-        writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-        writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-        say: (_) {},
-        drainOn: neverDrains.stream,
-      );
+    final serviceDone = runAirlockService(
+      subscribe: () => Stream<Subscribed>.empty(),
+      airlock: airlock,
+      driversFor: (_) =>
+          const (files: null, programs: null, web: null, model: null),
+      proposalsEnabled: true,
+      entryIndex: entryIndex,
+      writeRefusal: airlock.writeRefusal,
+      writeLogbookEntry: airlock.writeLogbookEntry,
+      writeOutcomeExtending: airlock.writeOutcomeExtending,
+      writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+      writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+      say: (_) {},
+      modelDriverOf: (_) => null,
+      onRead: (_, _) => _refused,
+      onWrite: (_, _) => _refused,
+      onStart: (_, _) => _refused,
+      onWebRequests: (_, _) => _refused,
+      onFetch: (_, _) => _refused,
+      onModelCall: (_, _) => _refused,
+      onReply: (_, _) => _refused,
+      drainOn: neverDrains.stream,
+    );
 
-      await serviceDone.timeout(
-        const Duration(seconds: 2),
-        onTimeout: () => fail(
-          'runAirlockService did not exit once its subscription ended',
-        ),
-      );
-    },
-  );
+    await serviceDone.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () =>
+          fail('runAirlockService did not exit once its subscription ended'),
+    );
+  });
 }

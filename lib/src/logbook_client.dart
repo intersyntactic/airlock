@@ -13,14 +13,18 @@ import 'dart:typed_data';
 
 import 'package:is_content_id/is_content_id.dart' show ObjectId;
 import 'package:is_logbook_client/is_logbook_client.dart';
-import 'package:is_logbook_format/is_logbook_format.dart' show Kind;
+import 'package:is_logbook_format/is_logbook_format.dart'
+    show Kind, WriteRefusal;
 
 /// The writer refused the entry outright: nothing was added, so sending
 /// it again (once whatever [why] names is fixed) is safe.
 final class LogbookRefused implements Exception {
-  const LogbookRefused(this.why);
+  const LogbookRefused(this.refusal);
 
-  final String why;
+  /// Why, as the writer said it: match on it to act on the reason.
+  final WriteRefusal refusal;
+
+  String get why => refusal.why;
 
   @override
   String toString() => 'LogbookRefused: $why';
@@ -69,9 +73,8 @@ final class LogbookClient implements SendsToTheLogbook {
     Uint8List body, {
     ObjectId? previous,
   }) async {
-    final result = await LogbookWriter(
-      socketPath,
-    ).write(Kind.parse(kind)!, body, previous: previous);
+    final result = await LogbookWriter(socketPath)
+        .write(Kind.parse(kind)!, body, previous: previous);
     return switch (result) {
       Written(:final entry) || AlreadyRecorded(:final entry) => entry,
       NotTip() => throw LogbookFailed(
@@ -80,7 +83,7 @@ final class LogbookClient implements SendsToTheLogbook {
                   'writer refusing for not being the tip is its own bug'
             : '$previous is no longer the tip',
       ),
-      WriteRefused(:final why) => throw LogbookRefused(why),
+      WriteRefused(:final refusal) => throw LogbookRefused(refusal),
       WriteFailed(:final why) => throw LogbookFailed(why),
       Unanswered(:final why) => throw LogbookFailed(why),
     };
