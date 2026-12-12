@@ -430,8 +430,17 @@ void main() {
 
     await run.next(at(path(a), 1));
 
-    // The proposal, its decision and its result.
+    // The proposal, its decision and its result, in that order.
     expect(intactCount() - before, 3);
+    final kinds = [
+      for (final entry in _entries(harness.journalDir))
+        utf8.decode(entry, allowMalformed: true).split('\n').first,
+    ];
+    expect(kinds.sublist(kinds.length - 3), [
+      ActionProposedByAgentLoop.kind,
+      AirlockDecisionOnAction.kind,
+      outcomeOfProposedActionKind,
+    ]);
   });
 
   test('an allowed Reads writes a file-request-granted entry extending the '

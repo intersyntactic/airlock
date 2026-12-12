@@ -59,7 +59,7 @@ AirlockDecisionOnAction _decided() {
   );
   return switch (ProposalToDecide.read(storedRequest, record)) {
     final ProposalToDecide proposal => proposal.decided(
-      validUntil: DateTime.utc(2026),
+      validUntil: DateTime.utc(2100),
       blocked: const <BlockingEntry>{},
       modelDriverOf: (_) => null,
       onRead: (_) => const Refuse(RefusedByRules('test')),

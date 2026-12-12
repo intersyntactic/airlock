@@ -296,12 +296,26 @@ void main() {
 
     test('refuses when the trajectory has no reply endpoint', () {
       final grants = _grants(version: version());
-      expect(grants.onReply(_trajectory, reply), isA<Refuse>());
+      expect(
+        grants.onReply(_trajectory, reply),
+        isA<Refuse>().having(
+          (r) => r.reason.why,
+          'why',
+          'no reply endpoint for this trajectory',
+        ),
+      );
     });
 
     test("refuses when no row grants the endpoint's origin", () {
       final grants = _grants(version: _rulesVersion(), replyEndpoint: endpoint);
-      expect(grants.onReply(_trajectory, reply), isA<Refuse>());
+      expect(
+        grants.onReply(_trajectory, reply),
+        isA<Refuse>().having(
+          (r) => r.reason.why,
+          'why',
+          'no sign-in to reply as',
+        ),
+      );
     });
   });
 
@@ -446,11 +460,9 @@ void main() {
         isA<GrantModelCall>().having(
           (g) => g.settings,
           'settings',
-          isA<CallGoesAsStartingModel>().having(
-            (s) => s.settings.signIn.name,
-            'signIn',
-            'cam-teams',
-          ),
+          isA<CallGoesAsStartingModel>()
+              .having((s) => s.settings.signIn.name, 'signIn', 'cam-teams')
+              .having((s) => s.settings.model.value, 'model', 'claude-opus-5-5'),
         ),
       );
     });

@@ -137,11 +137,14 @@ Future<(EntryId, TrajectoryId, MissionId)> _propose(
       }),
     ),
   );
-  await writer.write(
+  // A proposal the logbook refused would never be answered, which reads
+  // the same as a drained service not answering it.
+  final kept = await writer.write(
     Kind.parse(ActionProposedByAgentLoop.kind)!,
     proposedBody,
     previous: assignedHash,
   );
+  if (kept is! Written) fail('the proposal was not kept: $kept');
   final proposed = fakeEntryId(
     Uint8List.fromList([
       ...utf8.encode(
