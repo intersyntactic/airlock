@@ -35,34 +35,51 @@ final class _ScriptedLogbook implements SendsToTheLogbook {
   }
 }
 
+/// A [_ScriptedLogbook] that also keeps every entry it was asked to send.
+final class _RecordingLogbook extends _ScriptedLogbook {
+  _RecordingLogbook(super._script);
+
+  final sent = <({String kind, Uint8List body, ObjectId? previous})>[];
+
+  @override
+  Future<ObjectId> send(String kind, Uint8List body, {ObjectId? previous}) {
+    sent.add((kind: kind, body: body, previous: previous));
+    return super.send(kind, body, previous: previous);
+  }
+}
+
 ObjectId _id(String seed) => ObjectId.of(Uint8List.fromList(seed.codeUnits));
 
 Never _unexpected(Reach _) => throw StateError('only a read is proposed here');
 
 /// A refused read, decided the one way a decision is made: [writeResult]
 /// only needs a decision [Airlock.writeDecision] already wrote.
-AirlockDecisionOnAction _decided() {
-  final storedRequest = Uint8List.fromList(
-    utf8.encode(
-      '${ActionProposedByAgentLoop.kind}\n-\n'
-      '${jsonEncode({
-        'program': 'read',
-        'place': [0, 0, 0],
-        'input': 'notes.txt',
-      })}',
-    ),
-  );
-  final record = (
-    id: fakeTrajectoryId(Uint8List.fromList('trajectory'.codeUnits)),
-    suit: Suit.parse('suit-1')!,
-    reply: null,
-  );
-  return switch (ProposalToDecide.read(storedRequest, record)) {
+final _storedRequest = Uint8List.fromList(
+  utf8.encode(
+    '${ActionProposedByAgentLoop.kind}\n-\n'
+    '${jsonEncode({
+      'program': 'read',
+      'place': [0, 0, 0],
+      'input': 'notes.txt',
+    })}',
+  ),
+);
+
+final _record = (
+  id: fakeTrajectoryId(Uint8List.fromList('trajectory'.codeUnits)),
+  suit: Suit.parse('suit-1')!,
+  reply: null,
+);
+
+AirlockDecisionOnAction _decided({
+  ReadRuling ruling = const Refuse(RefusedByRules('test')),
+}) {
+  return switch (ProposalToDecide.read(_storedRequest, _record)) {
     final ProposalToDecide proposal => proposal.decided(
       validUntil: DateTime.utc(2100),
       blocked: const <BlockingEntry>{},
       modelDriverOf: (_) => null,
-      onRead: (_) => const Refuse(RefusedByRules('test')),
+      onRead: (_) => ruling,
       onWrite: _unexpected,
       onStart: _unexpected,
       onWebRequests: _unexpected,
@@ -101,29 +118,141 @@ void main() {
       expect(sleeps[1] > sleeps[0], isTrue, reason: 'backoff should grow');
     });
 
-    test('a LogbookRefused write is never retried — these bytes will never go '
-        'in, so it propagates at once', () async {
-      final sleeps = <Duration>[];
-      final logbook = _ScriptedLogbook([
+    test(
+      'a refusal of every result is never retried, and propagates at once',
+      () async {
+        final sleeps = <Duration>[];
+        final logbook = _ScriptedLogbook([
+          _id('decision'),
+          const LogbookRefused(
+            RefusedWithoutDetail(RefusalWithoutDetail.notOwner),
+          ),
+        ]);
+        final airlock = Airlock(
+          logbook,
+          entryOn: (trajectory, entry) async =>
+              Ran((kind: 'kind', body: 'body')),
+          sleep: (duration) async => sleeps.add(duration),
+        );
+
+        await airlock.writeDecision(_decision);
+
+        await expectLater(
+          airlock.writeResult(_decision, const Ran('ok'), resultAsJson: 'ok'),
+          throwsA(isA<LogbookRefused>()),
+        );
+        expect(logbook.calls, 2);
+        expect(sleeps, isEmpty);
+      },
+    );
+
+    test('a result too large to keep is answered by a small outcome in its '
+        'place, extending the same decision', () async {
+      final logbook = _RecordingLogbook([
         _id('decision'),
         const LogbookRefused(
           RefusedWithoutDetail(RefusalWithoutDetail.tooLarge),
         ),
+        _id('small outcome'),
+      ]);
+      final decision = _decided(ruling: const GrantRead(by: null));
+      final airlock = Airlock(
+        logbook,
+        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
+      );
+
+      await airlock.writeDecision(decision);
+      final kept = await airlock.writeResult(
+        decision,
+        const Ran('a very large file'),
+        resultAsJson: 'a very large file',
+      );
+
+      expect(kept, isFalse, reason: 'the result itself was not kept');
+      expect(logbook.sent, hasLength(3));
+      final instead = logbook.sent.last;
+      expect(instead.previous, _id('decision'));
+      final outcome = readOutcomeOfProposedAction(utf8.decode(instead.body));
+      expect(
+        Program.read.outcomeFromJson(outcome!.result),
+        isA<StoppedPartway<Object?>>(),
+        reason: 'an allow ran, so whether it did anything is unknown',
+      );
+    });
+
+    test('returns false when another outcome answered first', () async {
+      final logbook = _ScriptedLogbook([
+        _id('decision'),
+        LogbookNotTip(_id('decision')),
       ]);
       final airlock = Airlock(
         logbook,
         entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
-        sleep: (duration) async => sleeps.add(duration),
       );
-
       await airlock.writeDecision(_decision);
+      expect(
+        await airlock.writeResult(
+          _decision,
+          const NothingRan('test'),
+          resultAsJson: null,
+        ),
+        isFalse,
+      );
+    });
+  });
 
-      await expectLater(
-        airlock.writeResult(_decision, const Ran('ok'), resultAsJson: 'ok'),
-        throwsA(isA<LogbookRefused>()),
+  group('Airlock.writeFileGrant', () {
+    test('writes nothing more when another entry already extends the '
+        'decision', () async {
+      final logbook = _ScriptedLogbook([
+        _id('decision'),
+        LogbookNotTip(_id('decision')),
+      ]);
+      final decision = _decided(ruling: const GrantRead(by: null));
+      final airlock = Airlock(
+        logbook,
+        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
+      );
+      await airlock.writeDecision(decision);
+      await airlock.writeFileGrant(
+        decision,
+        Suit.parse('suit-1')!,
+        ReadFileRequest(RelativePath.parse('notes.txt')!),
       );
       expect(logbook.calls, 2);
-      expect(sleeps, isEmpty);
+    });
+
+    test('a grant too large to keep is answered by an outcome saying nothing '
+        'ran, extending the same decision', () async {
+      final logbook = _RecordingLogbook([
+        _id('decision'),
+        const LogbookRefused(
+          RefusedWithoutDetail(RefusalWithoutDetail.tooLarge),
+        ),
+        _id('small outcome'),
+      ]);
+      final decision = _decided(ruling: const GrantRead(by: null));
+      final airlock = Airlock(
+        logbook,
+        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
+      );
+
+      await airlock.writeDecision(decision);
+      await airlock.writeFileGrant(
+        decision,
+        Suit.parse('suit-1')!,
+        switch (decision.decision) {
+          AllowedRead(:final path) => ReadFileRequest(path),
+          final other => fail('not an allowed read: $other'),
+        },
+      );
+
+      expect(logbook.sent, hasLength(3));
+      final instead = logbook.sent.last;
+      expect(instead.kind, outcomeOfProposedActionKind);
+      expect(instead.previous, _id('decision'));
+      final outcome = readOutcomeOfProposedAction(utf8.decode(instead.body));
+      expect(Program.read.outcomeFromJson(outcome!.result), isA<NothingRan>());
     });
   });
 
@@ -140,12 +269,19 @@ void main() {
         RefusedTrajectoryClosed(_id('trajectory')),
         DecisionNotKept.trajectoryClosed,
       ),
+      (
+        const RefusedWithoutDetail(RefusalWithoutDetail.parentUnowned),
+        DecisionNotKept.noTrajectory,
+      ),
+      (
+        const RefusedWithoutDetail(RefusalWithoutDetail.tooLarge),
+        DecisionNotKept.bytesRefused,
+      ),
     ]) {
       test('returns ${notKept.name} for ${refusal.why.split(' ').first} '
           'rather than throwing', () async {
-        final returned = await airlockAnswering(
-          LogbookRefused(refusal),
-        ).writeDecision(_decision);
+        final returned = await airlockAnswering(LogbookRefused(refusal))
+            .writeDecision(_decision);
         expect(returned, notKept);
       });
     }
@@ -184,23 +320,98 @@ void main() {
       expect(sleeps, hasLength(1));
     });
 
-    test('throws LogbookNotTip at once when another outcome landed first',
-        () async {
+    test('returns false at once when another outcome landed first', () async {
       final logbook = _ScriptedLogbook([LogbookNotTip(_id('decision'))]);
-      await expectLater(
-        Airlock(
+      final answered =
+          await Airlock(
+            logbook,
+            entryOn: (trajectory, entry) async =>
+                Ran((kind: 'kind', body: 'body')),
+            sleep: (duration) async {},
+          ).writeOutcomeExtending(
+            proposed: EntryId.parse(_id('proposal').hex)!,
+            extending: _id('decision'),
+            result: const NothingRan('test'),
+          );
+      expect(answered, isFalse);
+      expect(logbook.calls, 1);
+    });
+
+    test(
+      'throws a refusal of every outcome, never reading it as answered: '
+      'the loop would wait either way, and a stopped service says why',
+      () async {
+        final logbook = _ScriptedLogbook([
+          const LogbookRefused(
+            RefusedWithoutDetail(RefusalWithoutDetail.notOwner),
+          ),
+        ]);
+        await expectLater(
+          Airlock(
+            logbook,
+            entryOn: (trajectory, entry) async =>
+                Ran((kind: 'kind', body: 'body')),
+            sleep: (duration) async {},
+          ).writeOutcomeExtending(
+            proposed: EntryId.parse(_id('proposal').hex)!,
+            extending: _id('decision'),
+            result: const NothingRan('test'),
+          ),
+          throwsA(isA<LogbookRefused>()),
+        );
+        expect(logbook.calls, 1);
+      },
+    );
+  });
+
+  group('Airlock.writeRefusal', () {
+    test(
+      'writes no outcome when the entry was already decided elsewhere',
+      () async {
+        final logbook = _ScriptedLogbook([
+          LogbookRefused(RefusedDecidedAgain(_id('proposal'))),
+        ]);
+        final proposal = switch (ProposalToDecide.read(
+          _storedRequest,
+          _record,
+        )) {
+          final ProposalToDecide proposal => proposal,
+          NotAProposalToDecide(:final why) => throw StateError(why),
+        };
+        await Airlock(
           logbook,
           entryOn: (trajectory, entry) async =>
               Ran((kind: 'kind', body: 'body')),
-          sleep: (duration) async {},
-        ).writeOutcomeExtending(
-          proposed: EntryId.parse(_id('proposal').hex)!,
-          extending: _id('decision'),
-          result: const NothingRan('test'),
-        ),
-        throwsA(isA<LogbookNotTip>()),
+        ).writeRefusal(proposal.refusedAsDecidingFailed());
+        expect(logbook.calls, 1);
+      },
+    );
+  });
+
+  group('LogbookRefused.reach', () {
+    test('places the refusals each write answers differently', () {
+      expect(
+        LogbookRefused(RefusedDecidedAgain(_id('p'))).reach,
+        RefusalReach.answeredElsewhere,
       );
-      expect(logbook.calls, 1);
+      expect(
+        const LogbookRefused(
+          RefusedWithoutDetail(RefusalWithoutDetail.parentUnowned),
+        ).reach,
+        RefusalReach.noTrajectory,
+      );
+      expect(
+        const LogbookRefused(
+          RefusedWithoutDetail(RefusalWithoutDetail.tooLarge),
+        ).reach,
+        RefusalReach.theseBytes,
+      );
+      expect(
+        const LogbookRefused(
+          RefusedWithoutDetail(RefusalWithoutDetail.kindMayNotFollow),
+        ).reach,
+        RefusalReach.everyWriteLikeIt,
+      );
     });
   });
 }

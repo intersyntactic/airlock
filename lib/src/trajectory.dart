@@ -36,7 +36,8 @@ abstract interface class DecidesActionsAndWritesToTheLogbook {
   /// [result], what it ran to or why it was refused, which [resultAsJson]
   /// holds as its program's codec writes it. The action's continuation sees
   /// [result] only once it is kept; an error thrown here ends the call.
-  Future<void> writeResult(
+  /// Returns false when another outcome answers the proposal instead.
+  Future<bool> writeResult(
     AirlockDecisionOnAction decision,
     Outcome<Object> result, {
     required Object? resultAsJson,
@@ -77,7 +78,14 @@ enum DecisionNotKept {
   missionEnded('its mission ended'),
 
   /// Its trajectory closed, so an allow can no longer attach.
-  trajectoryClosed('its trajectory closed');
+  trajectoryClosed('its trajectory closed'),
+
+  /// No trajectory owns it, so an allow has nothing to attach to.
+  noTrajectory('no trajectory owns it'),
+
+  /// The logbook refused the decision's bytes, too large or not the shape
+  /// a decision needs; a different decision may still be kept.
+  bytesRefused('the logbook could not keep its decision');
 
   const DecisionNotKept(this.why);
 
@@ -240,8 +248,13 @@ final class Trajectory {
       final Allow<Object> allowed => allowed.outcomeToJson(result),
       Deny() => result.toJson((_) => null),
     };
-    await _airlock.writeResult(decided, result, resultAsJson: resultAsJson);
-    _results.add((decision: decided, result: result));
+    if (await _airlock.writeResult(
+      decided,
+      result,
+      resultAsJson: resultAsJson,
+    )) {
+      _results.add((decision: decided, result: result));
+    }
   }
 }
 

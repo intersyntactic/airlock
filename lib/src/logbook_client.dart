@@ -14,7 +14,24 @@ import 'dart:typed_data';
 import 'package:is_content_id/is_content_id.dart' show ObjectId;
 import 'package:is_logbook_client/is_logbook_client.dart';
 import 'package:is_logbook_format/is_logbook_format.dart'
-    show Kind, WriteRefusal;
+    show
+        Kind,
+        RefusalWithoutDetail,
+        RefusedDecidedAgain,
+        RefusedDuplicate,
+        RefusedHole,
+        RefusedInUse,
+        RefusedKindForUnreadUser,
+        RefusedKindForUser,
+        RefusedMissionEnded,
+        RefusedNoUser,
+        RefusedNotOneUser,
+        RefusedNotTip,
+        RefusedTrajectoryClosed,
+        RefusedUnknown,
+        RefusedUsersAssignedAgain,
+        RefusedWithoutDetail,
+        WriteRefusal;
 
 /// The writer refused the entry outright: nothing was added, so sending
 /// it again (once whatever [why] names is fixed) is safe.
@@ -26,14 +43,92 @@ final class LogbookRefused implements Exception {
 
   String get why => refusal.why;
 
+  /// What [refusal] says about writes beyond this one, which decides how a
+  /// writer answers it.
+  RefusalReach get reach => switch (refusal) {
+    RefusedDecidedAgain() ||
+    RefusedNotTip() ||
+    RefusedDuplicate() => RefusalReach.answeredElsewhere,
+    RefusedMissionEnded() => RefusalReach.missionEnded,
+    RefusedTrajectoryClosed() => RefusalReach.trajectoryClosed,
+    RefusedUnknown() ||
+    RefusedUsersAssignedAgain() ||
+    RefusedNoUser() ||
+    RefusedNotOneUser() ||
+    RefusedInUse() => RefusalReach.theseBytes,
+    RefusedKindForUser() ||
+    RefusedKindForUnreadUser() ||
+    RefusedHole() => RefusalReach.everyWriteLikeIt,
+    RefusedWithoutDetail(:final reason) => switch (reason) {
+      RefusalWithoutDetail.parentUnowned => RefusalReach.noTrajectory,
+      RefusalWithoutDetail.tooLarge ||
+      RefusalWithoutDetail.noHeader ||
+      RefusalWithoutDetail.missionEndedBody ||
+      RefusalWithoutDetail.trajectoryClosedBody ||
+      RefusalWithoutDetail.usersAssignedNotRoot ||
+      RefusalWithoutDetail.noParent ||
+      RefusalWithoutDetail.usersAssignedBody ||
+      RefusalWithoutDetail.decisionBody ||
+      RefusalWithoutDetail.outcomeNotRoot ||
+      RefusalWithoutDetail.decisionNotRoot ||
+      RefusalWithoutDetail.driverLine => RefusalReach.theseBytes,
+      RefusalWithoutDetail.notYet ||
+      RefusalWithoutDetail.takingDriverProcessAlive => RefusalReach.tooEarly,
+      RefusalWithoutDetail.notOwner ||
+      RefusalWithoutDetail.expired ||
+      RefusalWithoutDetail.notInTheDriverUnit ||
+      RefusalWithoutDetail.wrongVersion ||
+      RefusalWithoutDetail.kindMayNotBeRoot ||
+      RefusalWithoutDetail.kindMayNotFollow ||
+      RefusalWithoutDetail.onceKindAgain ||
+      RefusalWithoutDetail.notAUserOfTheDriver => RefusalReach.everyWriteLikeIt,
+    },
+  };
+
   @override
   String toString() => 'LogbookRefused: $why';
 }
 
+/// What a [LogbookRefused] says about writes beyond the one refused. Every
+/// write in this package answers each of these the same way wherever it
+/// can meet it; the switch in [LogbookRefused.reach] places each refusal
+/// the logbook can give, so a new one has to be placed before it compiles.
+enum RefusalReach {
+  /// Another entry already holds this one's place: a second decision on a
+  /// proposal, or an entry extending a chain that has moved on. The
+  /// proposal is answered there.
+  answeredElsewhere,
+
+  /// An allow can never attach to this proposal, since its mission ended.
+  /// A deny still can.
+  missionEnded,
+
+  /// An allow can never attach to this proposal, since its trajectory
+  /// closed. A deny still can.
+  trajectoryClosed,
+
+  /// An allow can never attach to this proposal, since no trajectory owns
+  /// it. A deny still can.
+  noTrajectory,
+
+  /// These bytes can't be kept: too large, or not the shape their kind
+  /// needs. Different bytes in their place may be.
+  theseBytes,
+
+  /// The same write would be kept later.
+  tooEarly,
+
+  /// Every write like this one is refused: the sender table, a hole in the
+  /// log, or a rule of the logbook this program breaks. Nothing goes on
+  /// until someone fixes it.
+  everyWriteLikeIt,
+}
+
 /// The entry went in, but the writer isn't sure its object did, or there
 /// was no telling what happened at all (the socket unreachable, closed
-/// early, or silent past the deadline). Sending the same fact again would
-/// risk writing it twice; this is not safe to retry as is.
+/// early, or silent past the deadline). Sending the same bytes again is
+/// safe, since the logbook keeps them once; sending the same fact as
+/// different bytes could keep it twice.
 final class LogbookFailed implements Exception {
   const LogbookFailed(this.why);
 

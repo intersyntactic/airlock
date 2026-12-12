@@ -32,15 +32,7 @@ import 'package:is_flight_rules/is_flight_rules.dart';
 import 'package:is_logbook_client/is_logbook_client.dart'
     show CaughtUp, Entry, Subscribed;
 import 'package:is_logbook_format/is_logbook_format.dart'
-    show
-        AllowHead,
-        DecisionBody,
-        DecisionHead,
-        DenyHead,
-        Kind,
-        RefusedDecidedAgain,
-        RefusedMissionEnded,
-        RefusedTrajectoryClosed;
+    show AllowHead, DecisionBody, DecisionHead, DenyHead, Kind;
 import 'package:is_model_vocabulary/is_model_vocabulary.dart'
     show ModelSignInName;
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
@@ -94,10 +86,11 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// design is that nothing checks a decision as it runs, so a person
   /// reads its one JSON line instead.
   ///
-  /// A refusal that says this proposal can never take a decision is
-  /// returned, not thrown, so one proposal can't stop the service. Any
-  /// other refusal, such as a sender table that doesn't let this user
-  /// write decisions, is wrong for every proposal, so it still throws.
+  /// A refusal about this one proposal or these bytes is returned, not
+  /// thrown, so one proposal can't stop the service: a restart would
+  /// decide it the same way and be refused again. A refusal that reaches
+  /// every write like this one, such as a sender table that doesn't let
+  /// this user write decisions, still throws.
   @override
   Future<DecisionNotKept?> writeDecision(
     AirlockDecisionOnAction decision,
@@ -109,16 +102,67 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
       );
       return null;
     } on LogbookRefused catch (e) {
-      if (e.refusal case RefusedDecidedAgain()) {
-        return DecisionNotKept.decidedElsewhere;
+      switch (e.reach) {
+        case RefusalReach.answeredElsewhere:
+          return DecisionNotKept.decidedElsewhere;
+        case RefusalReach.missionEnded:
+          return DecisionNotKept.missionEnded;
+        case RefusalReach.trajectoryClosed:
+          return DecisionNotKept.trajectoryClosed;
+        case RefusalReach.noTrajectory:
+          return DecisionNotKept.noTrajectory;
+        case RefusalReach.theseBytes:
+          return DecisionNotKept.bytesRefused;
+        case RefusalReach.tooEarly || RefusalReach.everyWriteLikeIt:
+          rethrow;
       }
-      if (e.refusal case RefusedMissionEnded()) {
-        return DecisionNotKept.missionEnded;
+    }
+  }
+
+  /// Writes [answer] for [decision] extending [previous], in place of an
+  /// entry whose bytes the logbook refused. Returns false when another
+  /// outcome answered first.
+  Future<bool> _answerInstead(
+    AirlockDecisionOnAction decision,
+    ObjectId previous,
+    Outcome<Never> answer,
+  ) {
+    return _sendOutcome(
+      outcomeOfProposedActionKind,
+      utf8.encode(
+        jsonEncode(
+          outcomeOfProposedActionToJson(
+            decision.proposed,
+            answer.toJson((_) => null),
+          ),
+        ),
+      ),
+      previous: previous,
+    );
+  }
+
+  /// Sends [body] extending [previous], retrying a [LogbookFailed] write
+  /// with backoff, since the same bytes sent again are kept once. Returns
+  /// false when another entry already extends [previous]: the proposal is
+  /// answered there. Throws any refusal, which only [RefusalReach]'s
+  /// answered-elsewhere and these-bytes cases leave to the caller.
+  Future<bool> _sendOutcome(
+    String kind,
+    Uint8List body, {
+    required ObjectId previous,
+  }) async {
+    for (var attempt = 0; ; attempt++) {
+      try {
+        await _logbook.send(kind, body, previous: previous);
+        return true;
+      } on LogbookNotTip {
+        return false;
+      } on LogbookRefused catch (e) {
+        if (e.reach == RefusalReach.answeredElsewhere) return false;
+        rethrow;
+      } on LogbookFailed {
+        await _sleep(_backoff(attempt));
       }
-      if (e.refusal case RefusedTrajectoryClosed()) {
-        return DecisionNotKept.trajectoryClosed;
-      }
-      rethrow;
     }
   }
 
@@ -134,14 +178,14 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// a web request sent, a program started — cannot be undone by failing
   /// to record it. A [LogbookFailed] write (the logbook unreachable, or
   /// no telling whether it landed) retries with backoff until it answers,
-  /// rather than crashing the whole service and risking the restart that
-  /// re-decides and re-runs the same action (task 39, Nick's fix 24 Nov):
-  /// retrying this exact write is safe even if the first attempt actually
-  /// landed, since [LogbookClient.send] already treats [AlreadyRecorded]
-  /// as success. A [LogbookRefused] write is a different problem — these
-  /// exact bytes were never going in — so that still propagates at once.
+  /// rather than crashing the whole service: retrying this exact write is
+  /// safe even if the first attempt landed, since [LogbookClient.send]
+  /// treats [AlreadyRecorded] as success. A result too large or the wrong
+  /// shape to keep is answered by a small outcome in its place, so the
+  /// loop is still answered. Returns false when [result] is not the
+  /// outcome kept.
   @override
-  Future<void> writeResult(
+  Future<bool> writeResult(
     AirlockDecisionOnAction decision,
     Outcome<Object> result, {
     required Object? resultAsJson,
@@ -155,18 +199,20 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
     final body = jsonEncode(
       outcomeOfProposedActionToJson(decision.proposed, resultAsJson),
     );
-    final encoded = utf8.encode(body);
-    for (var attempt = 0; ; attempt++) {
-      try {
-        await _logbook.send(
-          outcomeOfProposedActionKind,
-          encoded,
-          previous: previous,
-        );
-        return;
-      } on LogbookFailed {
-        await _sleep(_backoff(attempt));
-      }
+    try {
+      return await _sendOutcome(
+        outcomeOfProposedActionKind,
+        utf8.encode(body),
+        previous: previous,
+      );
+    } on LogbookRefused catch (e) {
+      if (e.reach != RefusalReach.theseBytes) rethrow;
+      final why = 'the logbook could not keep its result: ${e.why}';
+      await _answerInstead(decision, previous, switch (decision.decision) {
+        Deny() => NothingRan(why),
+        Allow() => StoppedPartway(why: why, done: null),
+      });
+      return false;
     }
   }
 
@@ -174,8 +220,10 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// [decision]'s chain, naming [suit], and clears [decision] from
   /// [_decisionHash]: a grant gets no [writeResult] of its own, so
   /// nothing here is left to leak. Unlike [writeResult], a failed write
-  /// is not retried — nothing has run yet, so a restart that decides and
-  /// grants again costs one extra line, never a second file action.
+  /// is not retried: nothing has run yet, and a restart answers a
+  /// decision with nothing after it. A grant too large or the wrong shape
+  /// to keep, such as a write of a very large file, is answered by a
+  /// small outcome in its place.
   @override
   Future<void> writeFileGrant(
     AirlockDecisionOnAction decision,
@@ -188,13 +236,37 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
         '${decision.trajectoryId}: writeFileGrant called before writeDecision',
       );
     }
-    await _logbook.send(
-      fileRequestGrantedKind,
-      utf8.encode(
-        jsonEncode(fileRequestGrantedToJson(decision.proposed, suit, request)),
-      ),
-      previous: previous,
-    );
+    try {
+      await _logbook.send(
+        fileRequestGrantedKind,
+        utf8.encode(
+          jsonEncode(
+            fileRequestGrantedToJson(decision.proposed, suit, request),
+          ),
+        ),
+        previous: previous,
+      );
+    } on LogbookNotTip {
+      return;
+    } on LogbookRefused catch (e) {
+      switch (e.reach) {
+        case RefusalReach.answeredElsewhere:
+          return;
+        case RefusalReach.theseBytes:
+          await _answerInstead(
+            decision,
+            previous,
+            NothingRan('the logbook could not keep its grant: ${e.why}'),
+          );
+        // A decision's chain never closes, so these refuse every grant.
+        case RefusalReach.missionEnded ||
+            RefusalReach.trajectoryClosed ||
+            RefusalReach.noTrajectory ||
+            RefusalReach.tooEarly ||
+            RefusalReach.everyWriteLikeIt:
+          rethrow;
+      }
+    }
   }
 
   /// Answers [proposed] with [result], extending [extending]: a decision
@@ -207,45 +279,45 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   ///
   /// The logbook's tip check makes this mutually exclusive with any other
   /// outcome: if one landed first, [extending] is no longer the tip, and
-  /// this throws [LogbookNotTip], which means "already answered
-  /// elsewhere". A [LogbookFailed] write is retried with backoff until it
-  /// answers, as in [writeResult]: the same bytes sent again are kept
-  /// once.
-  Future<void> writeOutcomeExtending({
+  /// this returns false, "already answered elsewhere". A [LogbookFailed]
+  /// write is retried with backoff until it answers, as in [writeResult].
+  /// Any refusal throws: the logbook never freezes a decision's chain, and
+  /// [result]'s bytes are this package's own small encoding, so a refusal
+  /// here refuses every outcome alike (the sender table, a hole), and the
+  /// loop would wait either way.
+  Future<bool> writeOutcomeExtending({
     required EntryId proposed,
     required ObjectId extending,
     required Outcome<Never> result,
-  }) async {
-    final body = utf8.encode(
+  }) => _sendOutcome(
+    outcomeOfProposedActionKind,
+    utf8.encode(
       jsonEncode(
         outcomeOfProposedActionToJson(proposed, result.toJson((_) => null)),
       ),
-    );
-    for (var attempt = 0; ; attempt++) {
-      try {
-        await _logbook.send(
-          outcomeOfProposedActionKind,
-          body,
-          previous: extending,
-        );
-        return;
-      } on LogbookFailed {
-        await _sleep(_backoff(attempt));
-      }
-    }
-  }
+    ),
+    previous: extending,
+  );
 
   /// Writes [refusal], the deny on an entry this package never decided,
   /// then the outcome extending it, so the loop waiting on that entry is
   /// answered rather than left waiting. The logbook refuses an outcome
   /// with no decision under it, so the deny goes first. A restart between
   /// the two writes the deny again, which comes back as the same entry.
+  /// A deny or outcome that another one already holds the place of means
+  /// the entry is answered there, and this writes nothing more.
   Future<void> writeRefusal(AirlockRefusalOfUndecidedEntry refusal) async {
-    final denial = await _logbook.send(
-      AirlockDecisionOnAction.kind,
-      refusal.toEntryBody(),
-    );
-    await _logbook.send(
+    final ObjectId denial;
+    try {
+      denial = await _logbook.send(
+        AirlockDecisionOnAction.kind,
+        refusal.toEntryBody(),
+      );
+    } on LogbookRefused catch (e) {
+      if (e.reach == RefusalReach.answeredElsewhere) return;
+      rethrow;
+    }
+    await _sendOutcome(
       outcomeOfProposedActionKind,
       utf8.encode(jsonEncode(refusal.outcomeToJson())),
       previous: denial,
@@ -701,21 +773,24 @@ final class _Buffered {
 /// left to wait on a `trajectory-closed` entry that may be a long time
 /// coming, or none at all.
 ///
-/// A decision starts a chain no trajectory owns (the logbook refuses any
-/// other write there as `not-owner`, since only a trajectory's own loop
-/// user may extend its chain — airlock-api-04 and teams-module-e2, 17 Nov),
-/// so the logbook's tip check gives this function no "one decision per
-/// proposal" for free. It rebuilds which proposals already have an answer
-/// from the logbook itself before deciding anything new, by reading every
-/// `outcome-of-proposed-action` entry's `proposed` in the backlog first.
+/// A decision starts a chain of its own, attached to the proposal it
+/// names, and the logbook keeps one decision per proposal (a second is
+/// refused as `decided-again`). Before deciding anything new, this
+/// rebuilds from the backlog which proposals are answered (an outcome or
+/// a file grant on their decision's chain) and which were decided with no
+/// answer yet, which it answers rather than decides again.
 ///
-/// [driversFor] picks a trajectory's drivers from its own suit — the web
-/// driver and the model driver (`AsksTheModel`) are the same for every
-/// trajectory, but the program driver is suit-specific (one
-/// `program-open@`/`program-contained@` process per suit, on its own
-/// socket); the `files` slot stays `null` always — an allowed file action
-/// is granted to a separate program instead of running through a driver
-/// here (see the grant case below).
+/// Every write answers a [LogbookRefused] by its [RefusalReach]: a
+/// proposal answered elsewhere is left to that answer; an allow that
+/// can't attach is answered by a deny; bytes the logbook can't keep are
+/// answered by a small entry in their place; and a refusal that would
+/// refuse every write like it stops the service, since nothing could go
+/// on and a running service would hide it.
+///
+/// [driversFor] picks a trajectory's drivers from its own suit. The
+/// `files` slot stays `null` always: an allowed file action is granted to
+/// a separate program instead of running through a driver here (see the
+/// grant case below).
 ///
 /// Nothing is decided until the backlog has fully arrived ([CaughtUp]):
 /// every `proposed` entry found before then is held in [_Buffered] rather
@@ -745,7 +820,7 @@ Future<void> runAirlockService({
   required Future<void> Function(AirlockRefusalOfUndecidedEntry refusal)
   writeRefusal,
   required Future<void> Function(String line) writeLogbookEntry,
-  required Future<void> Function({
+  required Future<bool> Function({
     required EntryId proposed,
     required ObjectId extending,
     required Outcome<Never> result,
@@ -841,9 +916,10 @@ Future<void> runAirlockService({
   // still pending gets the answer its own tip decides — [NothingRan]
   // extending the grant itself, or [StoppedPartway] extending its
   // `taken`, since the driver may have carried the request out before
-  // stopping. An outcome refused as not the tip, because the driver's
-  // own landed first, is the design's "mutually exclusive" rule working
-  // as meant.
+  // stopping. An outcome that is not the tip, because the driver's own
+  // landed first, is the design's "mutually exclusive" rule working as
+  // meant. Any refusal stops the service with the grant still pending, so
+  // a restart, reading the same stop, answers it again.
   Future<void> endServing(Suit suit) async {
     final pending = [
       for (final entry in pendingFileGrants.entries)
@@ -851,25 +927,20 @@ Future<void> runAirlockService({
     ];
     for (final MapEntry(key: proposed, value: grant) in pending) {
       final taken = grant.taken;
-      try {
-        await writeOutcomeExtending(
-          proposed: proposed,
-          extending: taken ?? grant.grant,
-          result: taken == null
-              ? NothingRan('no file driver is serving $suit')
-              : const StoppedPartway(
-                  why: 'the file driver stopped before answering',
-                  done: null,
-                ),
-        );
-      } on LogbookNotTip {
+      final answeredNow = await writeOutcomeExtending(
+        proposed: proposed,
+        extending: taken ?? grant.grant,
+        result: taken == null
+            ? NothingRan('no file driver is serving $suit')
+            : const StoppedPartway(
+                why: 'the file driver stopped before answering',
+                done: null,
+              ),
+      );
+      if (!answeredNow) {
         say(
           '${proposed.hex}: not answered as $suit stopped serving: '
           'the driver\'s own outcome landed first',
-        );
-      } on LogbookRefused catch (e) {
-        say(
-          '${proposed.hex}: refused answering it as $suit stopped serving — $e',
         );
       }
       pendingFileGrants.remove(proposed);
@@ -990,6 +1061,42 @@ Future<void> runAirlockService({
     }
   }
 
+  // [choice], named [entry], whose event is admitted onto [trajectoryId]:
+  // held with the backlog until it is in, judged once otherwise.
+  Future<void> takeChoice(
+    EntryId entry,
+    CallSettingsChosen choice,
+    TrajectoryId trajectoryId,
+  ) async {
+    if (!caughtUp) {
+      bufferedChoices.add((
+        entry: entry,
+        choice: choice,
+        trajectory: trajectoryId,
+      ));
+    } else if (judgedChoices.contains(entry)) {
+      say('${entry.hex}: already judged, skipping');
+    } else {
+      await judgeCallSettingsChoice(entry, choice, trajectoryId);
+    }
+  }
+
+  // Choices whose event has no admission yet, by event. The choice names
+  // only its event, and the admission can follow it in the log.
+  final choicesAwaitingAdmission =
+      <ObjectId, List<({EntryId entry, CallSettingsChosen choice})>>{};
+
+  // [event] is admitted onto [trajectoryId]: every choice held for it is
+  // taken now, in the order it arrived.
+  Future<void> admit(ObjectId event, TrajectoryId trajectoryId) async {
+    admittedEventOf[event] = trajectoryId;
+    final held = choicesAwaitingAdmission.remove(event);
+    if (held == null) return;
+    for (final (:entry, :choice) in held) {
+      await takeChoice(entry, choice, trajectoryId);
+    }
+  }
+
   // Case A (task 55): a proposal whose trajectory has no rules or suit
   // *yet* is not the same as one that never will. Held here instead of
   // answered Refused outright, it waits for whichever comes first: the
@@ -1059,13 +1166,23 @@ Future<void> runAirlockService({
         say('${notAProposal.id.hex}: proposal unreadable: ${notAProposal.why}');
         await writeRefusal(notAProposal.refused());
       case final ProposalToDecide proposal:
-        final AirlockDecisionOnAction decided;
         // Deciding draws a reply through its writer, which reads
         // model-written text. A throw there must refuse this proposal:
         // left uncaught it stops the service before anything is written,
         // and the restart reconsiders the same proposal and throws again.
-        try {
-          decided = proposal.decided(
+        AirlockDecisionOnAction? decidedOrNull(
+          AirlockDecisionOnAction Function() decide,
+        ) {
+          try {
+            return decide();
+          } on Object catch (error, stack) {
+            say('${entry.id.hex}: deciding threw, refusing: $error\n$stack');
+            return null;
+          }
+        }
+
+        final decided = decidedOrNull(
+          () => proposal.decided(
             validUntil: now().toUtc().add(allowValidFor),
             // Nothing yet tracks which entries on the trajectory's chain
             // block a change, so nothing is ever blocked.
@@ -1078,48 +1195,62 @@ Future<void> runAirlockService({
             onFetch: (reach) => onFetch(entry.trajectory, reach),
             onModelCall: (reach) => onModelCall(entry.trajectory, reach),
             onReply: (reach) => onReply(entry.trajectory, reach),
-          );
-        } on Object catch (error, stack) {
-          say('${entry.id.hex}: deciding threw, refusing: $error\n$stack');
+          ),
+        );
+        if (decided == null) {
           await writeRefusal(proposal.refusedAsDecidingFailed());
           return;
         }
         final notKept = await trajectory.consider(decided);
         if (notKept == null) return;
         answered.add(entry.id);
-        // The logbook still keeps a deny after a close or a mission's end,
-        // so the loop waiting on this proposal is answered by one, with
-        // the reason. A proposal another process already decided is only
-        // logged: its answer is elsewhere.
-        final denyAgain = switch (notKept) {
-          DecisionNotKept.decidedElsewhere => false,
-          DecisionNotKept.missionEnded ||
-          DecisionNotKept.trajectoryClosed => decided.decision is Allow,
-        };
         final why = notKept.why;
-        final denied = switch (denyAgain) {
-          true => proposal.decided(
-            validUntil: now().toUtc(),
-            blocked: const <BlockingEntry>{},
-            modelDriverOf: modelDriverOf,
-            onRead: (_) => Refuse(RefusedByRules(why)),
-            onWrite: (_) => Refuse(RefusedByRules(why)),
-            onStart: (_) => Refuse(RefusedByRules(why)),
-            onWebRequests: (_) => Refuse(RefusedByRules(why)),
-            onFetch: (_) => Refuse(RefusedByRules(why)),
-            onModelCall: (_) => Refuse(RefusedByRules(why)),
-            onReply: (_) => Refuse(RefusedByRules(why)),
-          ),
-          false => null,
-        };
-        if (denied != null && await trajectory.consider(denied) == null) {
-          say('${entry.id.hex}: denied, since $why');
-          return;
+        switch (notKept) {
+          case DecisionNotKept.decidedElsewhere:
+            final line =
+                '${entry.id.hex}: the logbook keeps no decision on it now: '
+                '$why';
+            say(line);
+            await writeLogbookEntry(line);
+          case DecisionNotKept.bytesRefused:
+            say('${entry.id.hex}: $why, refusing');
+            await writeRefusal(proposal.refusedAsDecidingFailed());
+          case DecisionNotKept.missionEnded ||
+              DecisionNotKept.trajectoryClosed ||
+              DecisionNotKept.noTrajectory:
+            // The logbook keeps a deny where an allow can't attach, so the
+            // loop waiting on this proposal is answered by one, with the
+            // reason.
+            final denied = decidedOrNull(
+              () => proposal.decided(
+                validUntil: now().toUtc(),
+                blocked: const <BlockingEntry>{},
+                modelDriverOf: modelDriverOf,
+                onRead: (_) => Refuse(RefusedByRules(why)),
+                onWrite: (_) => Refuse(RefusedByRules(why)),
+                onStart: (_) => Refuse(RefusedByRules(why)),
+                onWebRequests: (_) => Refuse(RefusedByRules(why)),
+                onFetch: (_) => Refuse(RefusedByRules(why)),
+                onModelCall: (_) => Refuse(RefusedByRules(why)),
+                onReply: (_) => Refuse(RefusedByRules(why)),
+              ),
+            );
+            final deniedNotKept = switch (denied) {
+              null => DecisionNotKept.bytesRefused,
+              final denied => await trajectory.consider(denied),
+            };
+            switch (deniedNotKept) {
+              case null:
+                say('${entry.id.hex}: denied, since $why');
+              case DecisionNotKept.decidedElsewhere:
+                say('${entry.id.hex}: decided elsewhere before its deny');
+              case DecisionNotKept.bytesRefused ||
+                  DecisionNotKept.missionEnded ||
+                  DecisionNotKept.trajectoryClosed ||
+                  DecisionNotKept.noTrajectory:
+                await writeRefusal(proposal.refusedAsDecidingFailed());
+            }
         }
-        final line =
-            '${entry.id.hex}: the logbook keeps no decision on it now: $why';
-        say(line);
-        await writeLogbookEntry(line);
     }
   }
 
@@ -1136,23 +1267,17 @@ Future<void> runAirlockService({
       await consider(entry);
       return;
     }
+    final answeredNow = await writeOutcomeExtending(
+      proposed: entry.id,
+      extending: decided.decision,
+      result: decided.answer,
+    );
     answered.add(entry.id);
-    try {
-      await writeOutcomeExtending(
-        proposed: entry.id,
-        extending: decided.decision,
-        result: decided.answer,
-      );
-      say('${entry.id.hex}: decided before a restart, answered now');
-    } on LogbookNotTip {
-      say('${entry.id.hex}: decided before a restart, answered elsewhere');
-    } on LogbookRefused catch (e) {
-      final line =
-          '${entry.id.hex}: decided before a restart, the logbook refused '
-          'answering it: ${e.why}';
-      say(line);
-      await writeLogbookEntry(line);
-    }
+    say(
+      answeredNow
+          ? '${entry.id.hex}: decided before a restart, answered now'
+          : '${entry.id.hex}: decided before a restart, answered elsewhere',
+    );
   }
 
   /// [id] just became buildable (or, for the unreadable-admission case
@@ -1302,7 +1427,6 @@ Future<void> runAirlockService({
             replyEndpointOf[trajectoryId] = replyEndpoint;
             final at = (address: address, containingAddress: containingAddress);
             atOf[trajectoryId] = at;
-            admittedEventOf[event] = trajectoryId;
             onTrajectoryStarted?.call(
               trajectoryId,
               at,
@@ -1310,6 +1434,7 @@ Future<void> runAirlockService({
               entryId,
               replyEndpoint,
             );
+            await admit(event, trajectoryId);
             if (build(trajectoryId) != null) {
               await releaseAwaiting(trajectoryId);
             }
@@ -1317,7 +1442,7 @@ Future<void> runAirlockService({
             event: final event,
             trajectory: final trajectoryId,
           ):
-            admittedEventOf[event] = trajectoryId;
+            await admit(event, trajectoryId);
           case EventJoinsMission<TrajectoryMakeup, RulesTable>():
           case EventNotAdmittedRead<TrajectoryMakeup, RulesTable>():
           case NotADecision<TrajectoryMakeup, RulesTable>():
@@ -1499,7 +1624,7 @@ Future<void> runAirlockService({
         decidedUnanswered.remove(proposal);
         pendingFileGrants.remove(proposal);
 
-      case Entry(:final kind, :final id, :final body)
+      case Entry(:final kind, :final id, :final previous, :final body)
           when kind == _fileRequestGrantedKind:
         // A grant answers its proposal the same as a result does, so a
         // restart between the grant and its own outcome must not decide
@@ -1513,10 +1638,31 @@ Future<void> runAirlockService({
           await writeLogbookEntry(line);
           break;
         }
-        proposalOfChainEntry[id] = granted.proposed;
-        answered.add(granted.proposed);
-        decidedUnanswered.remove(granted.proposed);
-        pendingFileGrants[granted.proposed] = _PendingFileGrant(
+        // The decision it extends says which proposal it grants, not its
+        // body.
+        final grantedProposal = switch (previous) {
+          null => null,
+          final decision => proposalOfChainEntry[decision],
+        };
+        if (grantedProposal == null) {
+          say(
+            '${id.hex}: file-request-granted on no decision this service '
+            'read, skipping',
+          );
+          break;
+        }
+        if (grantedProposal != granted.proposed) {
+          final line =
+              '${id.hex}: file-request-granted names '
+              '${granted.proposed.hex} but grants ${grantedProposal.hex} by '
+              'its chain';
+          say(line);
+          await writeLogbookEntry(line);
+        }
+        proposalOfChainEntry[id] = grantedProposal;
+        answered.add(grantedProposal);
+        decidedUnanswered.remove(grantedProposal);
+        pendingFileGrants[grantedProposal] = _PendingFileGrant(
           suit: granted.suit,
           grant: id,
         );
@@ -1603,24 +1749,17 @@ Future<void> runAirlockService({
             choiceOrder.putIfAbsent(entry, () => choiceOrder.length);
             final trajectoryId = admittedEventOf[choice.event];
             if (trajectoryId == null) {
-              final line =
-                  '${id.hex}: call-settings-chosen names an event with no '
-                  'admission on record, skipping';
-              say(line);
-              await writeLogbookEntry(line);
-              break;
-            }
-            if (!caughtUp) {
-              bufferedChoices.add((
+              say(
+                '${id.hex}: call-settings-chosen names an event with no '
+                'admission yet, held until it has one',
+              );
+              choicesAwaitingAdmission.putIfAbsent(choice.event, () => []).add((
                 entry: entry,
                 choice: choice,
-                trajectory: trajectoryId,
               ));
-            } else if (judgedChoices.contains(entry)) {
-              say('${entry.hex}: already judged, skipping');
-            } else {
-              await judgeCallSettingsChoice(entry, choice, trajectoryId);
+              break;
             }
+            await takeChoice(entry, choice, trajectoryId);
           case UnreadableForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
             :final why,
           ):

@@ -14,7 +14,12 @@ import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
         ReplyEndpoint;
 import 'package:is_logbook_client/is_logbook_client.dart';
 import 'package:is_logbook_format/is_logbook_format.dart'
-    show DecisionBody, DenyHead, Kind;
+    show
+        DecisionBody,
+        DenyHead,
+        Kind,
+        RefusalWithoutDetail,
+        RefusedWithoutDetail;
 import 'package:is_unix_socket_user_check/is_unix_socket_user_check.dart'
     show UserId;
 import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
@@ -686,6 +691,24 @@ final class _StopsBeforeAnyOutcome implements SendsToTheLogbook {
   }
 }
 
+/// Sends every entry but an outcome, which it refuses as the sender table
+/// would refuse every outcome from this user.
+final class _RefusesOutcomes implements SendsToTheLogbook {
+  const _RefusesOutcomes(this._logbook);
+
+  final SendsToTheLogbook _logbook;
+
+  @override
+  Future<ObjectId> send(String kind, Uint8List body, {ObjectId? previous}) {
+    if (kind == outcomeOfProposedActionKind) {
+      throw const LogbookRefused(
+        RefusedWithoutDetail(RefusalWithoutDetail.notOwner),
+      );
+    }
+    return _logbook.send(kind, body, previous: previous);
+  }
+}
+
 /// A `writeRefusal` that adds each refusal to [refusals] instead of
 /// writing it: for entries a test hands the service without storing them,
 /// since the logbook refuses any decision on an entry it never stored.
@@ -963,6 +986,111 @@ void main() {
       reason:
           'the proposal the body named has no outcome on its own chain, '
           'so it is still decided',
+    );
+  });
+
+  test('a file grant answers the proposal its chain extends, not the one its '
+      'body names', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    final grantedByChain = await _proposeReadAtRealPlace(writer, 0);
+    final namedInBody = EntryId.parse(
+      _written(
+        await writer.write(
+          Kind.parse(ActionProposedByAgentLoop.kind)!,
+          utf8.encode(
+            jsonEncode({
+              'program': 'read',
+              'place': [0, 0, 1],
+              'input': 'b.txt',
+            }),
+          ),
+          previous: ObjectId.parse(grantedByChain.hex),
+        ),
+      ).hex,
+    )!;
+    final decision = _written(
+      await writer.write(
+        Kind.parse(AirlockDecisionOnAction.kind)!,
+        DecisionBody(
+          ObjectId.parse(grantedByChain.hex)!,
+          DenyHead.deny,
+          Uint8List(0),
+        ).encode(),
+      ),
+    );
+    await writer.write(
+      Kind.parse(fileRequestGrantedKind)!,
+      utf8.encode(
+        jsonEncode(
+          fileRequestGrantedToJson(
+            namedInBody,
+            Suit.parse('suit-1')!,
+            ReadFileRequest(RelativePath.parse('b.txt')!),
+          ),
+        ),
+      ),
+      previous: decision,
+    );
+    var decided = 0;
+    ReadRuling countAndGrant(Reads _) {
+      decided++;
+      return const GrantRead(by: null);
+    }
+
+    await _runOnceAndDrain(harness, onRead: countAndGrant);
+
+    expect(
+      decided,
+      1,
+      reason:
+          'the proposal the body named has no grant on its own chain, so '
+          'it is still decided',
+    );
+  });
+
+  test('a refusal of every outcome, met answering a proposal decided before '
+      'a restart, stops the service instead of leaving the loop waiting '
+      'quietly', () async {
+    await _proposeReadAtRealPlace(LogbookWriter(harness.socketPath), 0);
+    await expectLater(
+      _runService(
+        harness,
+        sends: _StopsBeforeAnyOutcome(LogbookClient(harness.socketPath)),
+      ),
+      throwsA(isA<StateError>()),
+    );
+
+    await expectLater(
+      _runService(
+        harness,
+        sends: _RefusesOutcomes(LogbookClient(harness.socketPath)),
+      ).timeout(const Duration(seconds: 2)),
+      throwsA(isA<LogbookRefused>()),
+    );
+  });
+
+  test('a refusal of every outcome, met answering a grant whose driver '
+      'stopped, stops the service with the grant still to answer', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    final run = await _serving(writer);
+    await _proposeReadAtRealPlace(writer, 0);
+    await _runOnceAndDrain(harness, onRead: _grantRead);
+    expect(_grantLines(harness.journalDir), hasLength(1));
+    await writer.write(
+      Kind.parse('file-driver-stopped')!,
+      Uint8List.fromList(
+        utf8.encode(
+          jsonEncode({'suit': 'suit-1', 'run': run, 'result': 'exit-code'}),
+        ),
+      ),
+    );
+
+    await expectLater(
+      _runService(
+        harness,
+        sends: _RefusesOutcomes(LogbookClient(harness.socketPath)),
+      ).timeout(const Duration(seconds: 2)),
+      throwsA(isA<LogbookRefused>()),
     );
   });
 
@@ -2201,43 +2329,70 @@ void main() {
     expect(refused.reason, isA<NoRulesEntry>());
   });
 
-  test('a call-settings-chosen entry naming an event with no admission on '
-      'record is skipped and logged, never judged, since the trajectory it '
-      'is for can\'t be found', () async {
-    final writer = LogbookWriter(harness.socketPath);
-    await _admitAndAssign(
-      writer,
-      rulesVersion: _rulesVersionWithChooseCallSettingsRow(),
-      seed: 'cs-unrelated-admission',
-    );
-    await writer.write(
-      Kind.parse('call-settings-chosen')!,
-      Uint8List.fromList(
-        utf8.encode(
-          jsonEncode(
-            _fakeCallSettingsChosenBody(
-              event: ObjectId.of(utf8.encode('cs-never-admitted')).hex,
+  for (final live in [false, true]) {
+    test('a call-settings-chosen entry written before its event\'s admission '
+        'is held, and judged once the admission arrives '
+        '(${live ? 'live' : 'in the backlog'})', () async {
+      final writer = LogbookWriter(harness.socketPath);
+      const seed = 'cs-admitted-after-choice';
+      Future<void> writeChoice() => writer.write(
+        Kind.parse('call-settings-chosen')!,
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode(
+              _fakeCallSettingsChosenBody(
+                event: ObjectId.of(utf8.encode(seed)).hex,
+              ),
             ),
           ),
         ),
-      ),
-    );
+      );
+      final said = <String>[];
+      if (live) {
+        final caughtUp = Completer<void>();
+        unawaited(
+          _runService(
+            harness,
+            say: (line) {
+              said.add(line);
+              if (line.contains('airlock service: live') &&
+                  !caughtUp.isCompleted) {
+                caughtUp.complete();
+              }
+            },
+          ),
+        );
+        await caughtUp.future;
+        await writeChoice();
+        await _awaitValue(
+          () => said.any((line) => line.contains('held until it has one'))
+              ? true
+              : null,
+        );
+      } else {
+        await writeChoice();
+      }
+      final (trajectoryId, _) = await _admitAndAssign(
+        writer,
+        rulesVersion: _rulesVersionWithChooseCallSettingsRow(),
+        seed: seed,
+      );
+      if (!live) unawaited(_runService(harness, say: said.add));
 
-    unawaited(_runService(harness));
-
-    await _awaitValue(() {
-      final lines = _skippedEntryLines(harness.journalDir);
-      return lines.isEmpty ? null : lines;
+      final written = await _awaitValue(() {
+        final entries = _entriesOfKind(
+          harness.journalDir,
+          AirlockAllowedCallSettingsChoice.kind,
+        );
+        return entries.isEmpty ? null : entries.single;
+      });
+      expect(
+        AirlockAllowedCallSettingsChoice.fromJson(written).trajectoryId,
+        trajectoryId,
+      );
+      expect(said, anyElement(contains('held until it has one')));
     });
-    expect(
-      _entriesOfKind(harness.journalDir, AirlockAllowedCallSettingsChoice.kind),
-      isEmpty,
-    );
-    expect(
-      _entriesOfKind(harness.journalDir, AirlockRefusedCallSettingsChoice.kind),
-      isEmpty,
-    );
-  });
+  }
 
   test('a call-settings-chosen entry whose judgment is later in the backlog '
       '(the shape a restart reads) is never judged again — a fabricated '
