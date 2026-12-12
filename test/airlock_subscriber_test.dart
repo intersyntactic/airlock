@@ -641,12 +641,14 @@ Future<void> _runService(
 Future<void> _runOnceAndDrain(
   LogbookServiceHarness harness, {
   required ReadRuling Function(Reads reach) onRead,
+  bool proposalsEnabled = true,
 }) async {
   final caughtUp = Completer<void>();
   final drain = StreamController<void>();
   final serviceDone = _runService(
     harness,
     onRead: onRead,
+    proposalsEnabled: proposalsEnabled,
     say: (line) {
       if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
         caughtUp.complete();
@@ -759,8 +761,16 @@ void main() {
       'answer the logbook accepts', () async {
     final proposedId = await _propose(LogbookWriter(harness.socketPath));
     final said = <String>[];
+    var ruled = 0;
 
-    final serviceDone = _runService(harness, say: said.add);
+    final serviceDone = _runService(
+      harness,
+      say: said.add,
+      onRead: (_) {
+        ruled++;
+        return const GrantRead(by: null);
+      },
+    );
 
     final answer = await _awaitAnswer(harness, proposedId);
     expect(
@@ -769,6 +779,13 @@ void main() {
       reason: 'no answer within 2s; the service said: $said',
     );
     expect(Program.read.outcomeFromJson(answer!.result), isA<NothingRan>());
+    expect(
+      ruled,
+      0,
+      reason: 'refused as unreadable, never decided and answered for another '
+          'reason',
+    );
+    expect(said, anyElement(contains('proposal unreadable')));
     // The service is still running: the refusal did not end it.
     var ended = false;
     unawaited(serviceDone.whenComplete(() => ended = true));
@@ -1175,8 +1192,7 @@ void main() {
     final answered = await _awaitAnswer(harness, proposedId);
     expect(answered, isNotNull, reason: 'run-b should have closed this out');
 
-    // A stale stopped for run-a, arriving late, must change nothing —
-    // there is no second answer to write, and no crash either.
+    // A stale stopped for run-a, arriving late, must leave run-b serving.
     await writer.write(
       Kind.parse('file-driver-stopped')!,
       Uint8List.fromList(
@@ -1185,14 +1201,24 @@ void main() {
         ),
       ),
     );
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    expect(
-      _entries(harness.journalDir).where((bytes) {
-        final text = utf8.decode(bytes, allowMalformed: true);
-        return text.startsWith('$outcomeOfProposedActionKind\n');
-      }),
-      hasLength(1),
-      reason: 'the stale stopped must not write a second outcome',
+    // A read proposed after it is granted only while run-b still serves;
+    // had the stale stopped ended run-b, it would be answered "no file
+    // driver is serving" with no grant, and this wait would time out.
+    _written(
+      await writer.write(
+        Kind.parse(ActionProposedByAgentLoop.kind)!,
+        utf8.encode(
+          jsonEncode({
+            'program': 'read',
+            'place': [0, 0, 1],
+            'input': 'b.txt',
+          }),
+        ),
+        previous: ObjectId.parse(proposedId.hex),
+      ),
+    );
+    await _awaitValue(
+      () => _grantLines(harness.journalDir).length == 2 ? true : null,
     );
   });
 
@@ -1344,14 +1370,25 @@ void main() {
         0,
       );
 
-      unawaited(_runService(harness, proposalsEnabled: false));
-
-      final answer = await _awaitAnswer(
+      await _runOnceAndDrain(
         harness,
-        proposedId,
-        timeout: const Duration(milliseconds: 500),
+        onRead: _grantRead,
+        proposalsEnabled: false,
       );
-      expect(answer, isNull, reason: 'the gate should have refused to act');
+      expect(
+        await _awaitAnswer(
+          harness,
+          proposedId,
+          timeout: const Duration(milliseconds: 100),
+        ),
+        isNull,
+        reason: 'the run has drained, so no answer is late: the gate held',
+      );
+
+      // The same backlog with the gate open is answered, so the place is
+      // real and the gate alone kept it unanswered above.
+      await _runOnceAndDrain(harness, onRead: _grantRead);
+      expect(await _awaitAnswer(harness, proposedId), isNotNull);
     },
   );
 
@@ -2426,37 +2463,37 @@ void main() {
       ),
     );
     final noted = <EntryId>[];
-    final said = <String>[];
-    unawaited(
-      _runService(
-        harness,
-        subscribe: () => Stream.fromIterable([
-          _fakeEntry(
-            'rules-version',
-            null,
-            utf8.encode(jsonEncode(_rulesVersionWithChooseCallSettingsRow())),
-          ),
-          admitted,
-          older,
-          newer,
-          newerJudged,
-          const CaughtUp(null),
-        ]),
-        onCallSettingsChosen: (_, decision) =>
-            noted.add(decision.allowed.choice),
-        say: said.add,
-      ),
+    // The stream ends after CaughtUp, so the service returns once it has
+    // acted on all of it.
+    await _runService(
+      harness,
+      subscribe: () => Stream.fromIterable([
+        _fakeEntry(
+          'rules-version',
+          null,
+          utf8.encode(jsonEncode(_rulesVersionWithChooseCallSettingsRow())),
+        ),
+        admitted,
+        older,
+        newer,
+        newerJudged,
+        const CaughtUp(null),
+      ]),
+      onCallSettingsChosen: (_, decision) =>
+          noted.add(decision.allowed.choice),
     );
 
-    await _awaitValue(
-      () => _entriesOfKind(
-        harness.journalDir,
-        AirlockAllowedCallSettingsChoice.kind,
-      ).isEmpty
-          ? null
-          : true,
+    final judged = _entriesOfKind(
+      harness.journalDir,
+      AirlockAllowedCallSettingsChoice.kind,
     );
-    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(
+      judged,
+      hasLength(1),
+      reason: 'only the older choice is judged by this run: the newer one '
+          'already has its judgment in the backlog',
+    );
+    expect(judged.single.string('choice'), older.id.hex);
     expect(
       noted.last,
       EntryId.parse(newer.id.hex),
