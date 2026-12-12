@@ -285,6 +285,42 @@ void main() {
       expect(logbook.sent.last.kind, fileRequestGrantedKind);
       expect(logbook.sent.last.previous, _id('decision'));
     });
+
+    test('a grant whose write failed after its allow expired is answered '
+        'NothingRan instead of sent again', () async {
+      final sleeps = <Duration>[];
+      final logbook = _RecordingLogbook([
+        _id('decision'),
+        const LogbookFailed('socket unreachable'),
+        _id('small outcome'),
+      ]);
+      final decision = _decided(ruling: const GrantRead(by: null));
+      final airlock = Airlock(
+        logbook,
+        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
+        sleep: (duration) async => sleeps.add(duration),
+        // Past the allow's validUntil, which _decided puts in 2100.
+        now: () => DateTime.utc(2101),
+      );
+
+      await airlock.writeDecision(decision);
+      await airlock.writeFileGrant(
+        decision,
+        Suit.parse('suit-1')!,
+        switch (decision.decision) {
+          AllowedRead(:final path) => ReadFileRequest(path),
+          final other => fail('not an allowed read: $other'),
+        },
+      );
+
+      expect(sleeps, isEmpty);
+      expect(logbook.sent, hasLength(3));
+      final instead = logbook.sent.last;
+      expect(instead.kind, outcomeOfProposedActionKind);
+      expect(instead.previous, _id('decision'));
+      final outcome = readOutcomeOfProposedAction(utf8.decode(instead.body));
+      expect(Program.read.outcomeFromJson(outcome!.result), isA<NothingRan>());
+    });
   });
 
   group('Airlock.writeDecision, refused', () {

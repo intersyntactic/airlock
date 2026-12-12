@@ -711,6 +711,30 @@ final class _RefusesOutcomes implements SendsToTheLogbook {
   }
 }
 
+/// A [SendsToTheLogbook] that holds back every file grant until [release]
+/// completes, as a grant retried through an outage lands late. [held]
+/// completes when one is held.
+final class _HoldsGrants implements SendsToTheLogbook {
+  _HoldsGrants(this._logbook);
+
+  final SendsToTheLogbook _logbook;
+  final held = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<ObjectId> send(
+    String kind,
+    Uint8List body, {
+    ObjectId? previous,
+  }) async {
+    if (kind == fileRequestGrantedKind) {
+      if (!held.isCompleted) held.complete();
+      await release.future;
+    }
+    return _logbook.send(kind, body, previous: previous);
+  }
+}
+
 /// A `writeRefusal` that adds each refusal to [refusals] instead of
 /// writing it: for entries a test hands the service without storing them,
 /// since the logbook refuses any decision on an entry it never stored.
@@ -1165,6 +1189,43 @@ void main() {
       Program.read.outcomeFromJson(answer!.result),
       isA<StoppedPartway<ReadResult>>(),
     );
+  });
+
+  test('a grant kept after its suit\'s run stopped is answered NothingRan, '
+      'not left for a later run\'s stop', () async {
+    final writer = LogbookWriter(harness.socketPath);
+    final run = await _serving(writer);
+    final proposedId = await _proposeReadAtRealPlace(writer, 0);
+    final sends = _HoldsGrants(LogbookClient(harness.socketPath));
+    final lines = <String>[];
+    unawaited(_runService(harness, sends: sends, say: lines.add));
+
+    await sends.held.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => fail('the service never granted the read'),
+    );
+    _written(
+      await writer.write(
+        Kind.parse('file-driver-stopped')!,
+        Uint8List.fromList(
+          utf8.encode(
+            jsonEncode({'suit': 'suit-1', 'run': run, 'result': 'exit-code'}),
+          ),
+        ),
+      ),
+    );
+    // The service is blocked on the held grant, so the stop is in the log
+    // first: it reads the stop with nothing pending, then the grant.
+    sends.release.complete();
+
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(
+      answer,
+      isNotNull,
+      reason: 'a grant kept with no run open was left for a later stop',
+    );
+    expect(Program.read.outcomeFromJson(answer!.result), isA<NothingRan>());
+    expect(_grantLines(harness.journalDir), hasLength(1));
   });
 
   test('an allow kept after its own validUntil is answered NothingRan, '

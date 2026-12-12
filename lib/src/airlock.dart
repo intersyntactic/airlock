@@ -59,9 +59,17 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// [sleep] is what [writeResult] waits on between retries of a failed
   /// write, the real clock by default — passed in so a test can make it
   /// return at once instead of actually waiting out a backoff.
-  Airlock(this._logbook, {required this._entryOn, this._sleep = _delay});
+  Airlock(
+    this._logbook, {
+    required this._entryOn,
+    this._sleep = _delay,
+    this._now = _readTheSystemClock,
+  });
 
   final SendsToTheLogbook _logbook;
+
+  /// Reads the time a grant's retries stop at, its allow's `validUntil`.
+  final DateTime Function() _now;
   final Future<Outcome<({String kind, String body})>> Function(
     TrajectoryId trajectory,
     EntryId entry,
@@ -232,9 +240,11 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// [_decisionHash]: a grant gets no [writeResult] of its own, so
   /// nothing here is left to leak. A [LogbookFailed] write retries the
   /// same bytes with backoff: a restart could only answer the bare
-  /// decision as stopped partway, though nothing has run. A grant too
-  /// large or the wrong shape to keep, such as a write of a very large
-  /// file, is answered by a small outcome in its place.
+  /// decision as stopped partway, though nothing has run. The retries
+  /// stop once the allow's `validUntil` has passed, and the proposal is
+  /// answered as never run, so no driver acts on an expired allow. A
+  /// grant too large or the wrong shape to keep, such as a write of a
+  /// very large file, is answered by a small outcome in its place.
   @override
   Future<void> writeFileGrant(
     AirlockDecisionOnAction decision,
@@ -260,6 +270,15 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
           );
           return;
         } on LogbookFailed {
+          if (decision.decision case Allow<Object>(:final validUntil)
+              when !_now().isBefore(validUntil)) {
+            await _answerInstead(
+              decision,
+              previous,
+              const NothingRan('its allow expired before its grant was kept'),
+            );
+            return;
+          }
           await _sleep(_backoff(attempt));
         }
       }
@@ -1690,6 +1709,15 @@ Future<void> runAirlockService({
           suit: granted.suit,
           grant: id,
         );
+        // Kept after its suit's run ended: no stop is left to answer it.
+        if (!suitIsServing(granted.suit)) {
+          final answeredNow = await writeOutcomeExtending(
+            proposed: grantedProposal,
+            extending: id,
+            result: NothingRan('no file driver is serving ${granted.suit}'),
+          );
+          if (answeredNow) pendingFileGrants.remove(grantedProposal);
+        }
 
       case Entry(:final kind, :final id, :final body)
           when kind == _fileDriverServingKind:
