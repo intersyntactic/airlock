@@ -45,10 +45,10 @@ packages:
     dependency: "direct main"
     description:
       name: checked_json
-      sha256: c3cdab79ce8224f64fb855ac37a6fb84885ba533dcef05ddd2c4e402b78b746f
+      sha256: "67e14860731496f3498099b7b54789dd80959a917d85cb8dbd0f00b8d90a02d2"
       url: "https://pub.dev"
     source: hosted
-    version: "0.5.0"
+    version: "0.6.0"
   cli_config:
     dependency: transitive
     description:
@@ -157,58 +157,58 @@ packages:
     dependency: "direct main"
     description:
       name: is_airlock_api
-      sha256: "56bc04638fa6afe0a294cb19d1e1c65c3a29eabd17a9bff380c0186234bda70d"
+      sha256: a4607488d8a137f1ae6e6b0e78a871836be020d7edca3e1d8de3855e437268a8
       url: "https://pub.dev"
     source: hosted
-    version: "0.34.1"
+    version: "0.39.0"
   is_annotation_shapes:
     dependency: transitive
     description:
       name: is_annotation_shapes
-      sha256: "2fa304515dddcc79acda10998a2c9371571776c34f03ad6cb8e11de83fc4254e"
+      sha256: "179d5bc5d52fbe1b1ef62368367b4d3a4be050a57542e0378069687645e1160d"
       url: "https://pub.dev"
     source: hosted
-    version: "0.7.0"
+    version: "0.8.0"
   is_content_id:
     dependency: "direct main"
     description:
       name: is_content_id
-      sha256: "40381247bf99e093eab9951d070ab2b416e526a9639ec85f80179ee26ef35e12"
+      sha256: beef1b2cfd43dc6b1a938e0313b7fa1362bf985a8dd5153acae7133e12b532be
       url: "https://pub.dev"
     source: hosted
-    version: "0.2.0"
+    version: "0.2.1"
   is_conversation_vocabulary:
     dependency: "direct main"
     description:
       name: is_conversation_vocabulary
-      sha256: f8b261df37c753dddec7842eabeaca4b6c6eab5d78f311993507d05945771caa
+      sha256: f39d481c55395213c3edfc7fc7cf3c74db131908d678302ffdb85ce2b284bde0
       url: "https://pub.dev"
     source: hosted
-    version: "0.6.0"
+    version: "0.9.0"
   is_docking_station_api:
     dependency: "direct main"
     description:
       name: is_docking_station_api
-      sha256: dd73533042ebc4421ed1d6bea563d0b8a5c0d2785b9680fdfb322ca1e89d629a
+      sha256: ecdf641cff4ce444f458e09caa3347a71b65af68646834d25a11b0001e8bd85b
       url: "https://pub.dev"
     source: hosted
-    version: "0.23.0"
+    version: "0.26.0"
   is_file_request_vocabulary:
     dependency: "direct main"
     description:
       name: is_file_request_vocabulary
-      sha256: "8bc5715278d5bd798c295b24c0c213b1c6079855376ca1d79d4be92e5d158a5e"
+      sha256: d1626ca1903df72958be403b04bda2adced7bb159c29cf0c379fef3213a0281c
       url: "https://pub.dev"
     source: hosted
-    version: "0.5.0"
+    version: "0.6.0"
   is_flight_rules:
     dependency: "direct main"
     description:
       name: is_flight_rules
-      sha256: "93539f09f1ecf53f014c565102ac7f8c89f719f6fa55cf11c916959539a5ce73"
+      sha256: b0b70209f7244b56d3bede9c7f57af90ea086850bf98bc117ba3c386ce6b4006
       url: "https://pub.dev"
     source: hosted
-    version: "0.22.0"
+    version: "0.24.0"
   is_logbook:
     dependency: "direct dev"
     description:
@@ -221,34 +221,34 @@ packages:
     dependency: "direct main"
     description:
       name: is_logbook_client
-      sha256: "517a64808b6a6727589c73b960d55332302fe3e67e2e81493297bbc6ff82465f"
+      sha256: "5be87b9335bb54635a1a970b986a81619611714e9842785d6693def9465a4b54"
       url: "https://pub.dev"
     source: hosted
-    version: "0.11.0"
+    version: "0.12.0"
   is_logbook_format:
     dependency: "direct main"
     description:
       name: is_logbook_format
-      sha256: "02607f5d9a48d95d6e65555f885437f7915b881ca323ddb086d47c1a296b7565"
+      sha256: "76a4bb28b868c49f51953760f20201733105c83f862ff93ce197897a90931dde"
       url: "https://pub.dev"
     source: hosted
-    version: "0.5.0"
+    version: "0.5.2"
   is_model_vocabulary:
     dependency: "direct main"
     description:
       name: is_model_vocabulary
-      sha256: "8133463e8e994fd560652e9765e7540e77226a7ac568171326f079bf3abc83ec"
+      sha256: "3c5b3e961c1a341adec00841ca989cb0eaabc0f8bd34eaa6e3c7a22717f93b1c"
       url: "https://pub.dev"
     source: hosted
-    version: "0.6.1"
+    version: "0.7.0"
   is_outcome_vocabulary:
     dependency: "direct main"
     description:
       name: is_outcome_vocabulary
-      sha256: "29b413d48ab80ba78d1c491030e70115df9f3ab6e2a4bf5729571bce075a64bf"
+      sha256: "9b7d072c7516d97cd874dbeca641ae69c16262b5951548339e81dcb8f0b12717"
       url: "https://pub.dev"
     source: hosted
-    version: "0.2.0"
+    version: "0.3.0"
   is_pool_user_vocabulary:
     dependency: "direct main"
     description:
@@ -261,10 +261,10 @@ packages:
     dependency: "direct main"
     description:
       name: is_program_request_vocabulary
-      sha256: f701843badf121908aaaea580f2ad8d1e58f777addd2a8ac2da512d416b4ea63
+      sha256: "3dd6f13fc7d711ad5241c6ac57c8e2d29d282f4b540610f80c573d1ac57ee5c7"
       url: "https://pub.dev"
     source: hosted
-    version: "0.3.0"
+    version: "0.4.0"
   is_relative_path_vocabulary:
     dependency: "direct main"
     description:
@@ -277,26 +277,26 @@ packages:
     dependency: transitive
     description:
       name: is_relay
-      sha256: "873cae8c1268b46ef6a2c2102ea20533a29c5d070a67f91381e033cd327c85b2"
+      sha256: "82a14e779d2524def62a4ae4ed3ffcff5e98541e388cf27d31c0e447b5531b92"
       url: "https://pub.dev"
     source: hosted
-    version: "0.18.0"
+    version: "0.20.0"
   is_relayed_event_vocabulary:
     dependency: transitive
     description:
       name: is_relayed_event_vocabulary
-      sha256: "2c76319f4bec3477213dbc79ac27f28b2be1729ffd8a7f79f593698daab9fe38"
+      sha256: "0e93f32788901242e57cc565366ddbd1276ff2e7d36fb9d73354812650d6a8be"
       url: "https://pub.dev"
     source: hosted
-    version: "0.4.0"
+    version: "0.6.0"
   is_shapes:
-    dependency: "direct dev"
+    dependency: "direct main"
     description:
       name: is_shapes
-      sha256: c38cb295dca99350d6f0e1dd081e13bcbbfa7ed62b08d8960c7f4c8011c36162
+      sha256: "398312b1bdd48a820a18358e87adc730769db27d0d88c9bca07bf92065ce6dd0"
       url: "https://pub.dev"
     source: hosted
-    version: "0.7.1"
+    version: "0.8.0"
   is_sign_in_vocabulary:
     dependency: "direct main"
     description:
@@ -309,18 +309,26 @@ packages:
     dependency: "direct main"
     description:
       name: is_teams_module
-      sha256: "2861b83080b4e0e0189e873b07a3b7a461771614d1bef20ec209b20c4888ba59"
+      sha256: "8fdb20023bc2bb5337420f716a7f1a73da3096e915eb657a43e01b4498bc6a4b"
       url: "https://pub.dev"
     source: hosted
-    version: "0.1.0"
+    version: "0.3.2"
   is_tool_definition_vocabulary:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: is_tool_definition_vocabulary
-      sha256: "02d7a9096afdd0c84bd76f6ff56b3f3d9e82d28de7db5d466ab887e80fcdf0e6"
+      sha256: "247e7722af7c0c40fbd7f512564f5e4191c43ca09d9f88f1be8607498303c987"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.0"
+  is_tool_expression_vocabulary:
+    dependency: transitive
+    description:
+      name: is_tool_expression_vocabulary
+      sha256: e966cd16fb3ae1677addd9e40807bae64d7036767ee7143c0e88d130198e1ca3
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.2.1"
   is_unix_socket_user_check:
     dependency: "direct dev"
     description:
@@ -333,18 +341,18 @@ packages:
     dependency: "direct main"
     description:
       name: is_web_address_vocabulary
-      sha256: b81925009b73d8b7baf3f38ca925bfca117a139b2fac1c369413898bfe04ba33
+      sha256: ad51baece8479550ba49b313c88298319186286677278137248d3225d63664ef
       url: "https://pub.dev"
     source: hosted
-    version: "0.2.1"
+    version: "0.3.0"
   is_web_request_vocabulary:
     dependency: "direct main"
     description:
       name: is_web_request_vocabulary
-      sha256: f2b90165f06d52a0b2aeedb73037d436141fee8224386e89998248e59ef4060d
+      sha256: "256f986cab5648651e0244b4c78e6d8201e9e11ac176110c93375299566f0206"
       url: "https://pub.dev"
     source: hosted
-    version: "0.5.0"
+    version: "0.7.0"
   lints:
     dependency: "direct dev"
     description:

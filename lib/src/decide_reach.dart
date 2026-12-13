@@ -4,11 +4,12 @@ import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
 import 'package:is_flight_rules/is_flight_rules.dart';
 import 'package:is_model_vocabulary/is_model_vocabulary.dart'
     show ModelSignInName;
+import 'package:is_shapes/is_shapes.dart' show EntryId, TrajectoryId;
 import 'package:is_sign_in_vocabulary/is_sign_in_vocabulary.dart' show SignIn;
 import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
     show Origin, WebPath;
 import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart'
-    show ProposedRequest, RedirectRule;
+    show KeepsWholeBody, ProposedRequest, RedirectRule, ResponseBodyRule;
 
 /// The [AirlockAllowedCallSettingsChoice] entry a trajectory's newest
 /// allowed choice was written as, and the entry itself: what
@@ -182,7 +183,7 @@ WebRequestsRuling _grantEachWebRequest(
   final ruledFor =
       Map<
         ProposedRequest,
-        ({RedirectRule rule, AllowedByRowOrPerson by})
+        ({RedirectRule rule, ResponseBodyRule keeps, AllowedByRowOrPerson by})
       >.identity();
   for (final request in requests) {
     final grant = rulesVersion.webRequestsGrantFor(
@@ -199,6 +200,7 @@ WebRequestsRuling _grantEachWebRequest(
     }
     ruledFor[request] = (
       rule: grant.redirects,
+      keeps: _keepsWhatTheRequestAsks,
       by: AllowedByRow(grant.row, rules: rulesVersion.entry),
     );
   }
@@ -258,9 +260,14 @@ FetchRuling _grantFetch(
   (row: final row, version: _, redirects: final redirects, redirectRows: _) =>
     GrantFetch(
       rule: redirects,
+      keeps: _keepsWhatTheRequestAsks,
       by: AllowedByRow(row, rules: rulesVersion.entry),
     ),
 };
+
+/// What every web grant keeps of a response body: all the request asks
+/// for, since no rules row narrows a body yet.
+const ResponseBodyRule _keepsWhatTheRequestAsks = KeepsWholeBody();
 
 /// What an allowed [CallsTheModel] goes out as: [choice]'s own settings when
 /// a row still covers them, or [rulesVersion]'s starting model when there is

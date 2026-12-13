@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:is_airlock/is_airlock.dart';
+import 'package:is_content_id/is_content_id.dart' show ObjectId;
 import 'package:is_logbook_client/is_logbook_client.dart';
 import 'package:is_logbook_format/is_logbook_format.dart'
     show
@@ -11,6 +12,7 @@ import 'package:is_logbook_format/is_logbook_format.dart'
         RefusedTrajectoryClosed,
         RefusedWithoutDetail,
         WriteRefusal;
+import 'package:is_shapes/is_shapes.dart' show TrajectoryId;
 import 'package:test/test.dart';
 
 import 'fake_ids.dart';
