@@ -463,7 +463,11 @@ void main() {
           'settings',
           isA<CallGoesAsStartingModel>()
               .having((s) => s.settings.signIn.name, 'signIn', 'cam-teams')
-              .having((s) => s.settings.model.value, 'model', 'claude-opus-5-5'),
+              .having(
+                (s) => s.settings.model.value,
+                'model',
+                'claude-opus-5-5',
+              ),
         ),
       );
     });

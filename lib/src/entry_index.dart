@@ -86,7 +86,9 @@ final class EntryIndex {
     EntryId entry,
   ) async {
     final indexed = _byId[entry.hex];
-    if (indexed == null) return NothingRan('${entry.hex} is not in the logbook');
+    if (indexed == null) {
+      return NothingRan('${entry.hex} is not in the logbook');
+    }
     if (indexed.trajectory == trajectory ||
         _resultBelongsTo(indexed, trajectory)) {
       return Ran((kind: indexed.kind, body: indexed.body));

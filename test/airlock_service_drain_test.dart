@@ -270,9 +270,9 @@ void main() {
     );
 
     final serviceDone = runAirlockService(
-      subscribe: () => LogbookReader(
-        harness.readSocketPath!,
-      ).subscribe(kinds: kindsTheAirlockReads),
+      subscribe: () =>
+          LogbookReader(harness.readSocketPath!)
+              .subscribe(kinds: kindsTheAirlockReads),
       airlock: airlock,
       driversFor: (_) =>
           const (files: null, programs: null, web: null, model: null),
