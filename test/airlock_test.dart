@@ -2,12 +2,16 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:checked_json/checked_json.dart' show JsonObject;
 import 'package:is_airlock/is_airlock.dart';
+import 'package:is_content_id/is_content_id.dart' show ObjectId;
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart';
 import 'package:is_logbook/is_logbook.dart' show Intact;
 import 'package:is_logbook_client/is_logbook_client.dart'
     show AlreadyRecorded, LogbookWriter, WriteRefused, WriteResult, Written;
 import 'package:is_logbook_format/is_logbook_format.dart' show Kind;
+import 'package:is_shapes/is_shapes.dart'
+    show DecidedBy, RuleName, TrajectoryId;
 import 'package:is_sign_in_vocabulary/is_sign_in_vocabulary.dart' show SignIn;
 import 'package:is_unix_socket_user_check/is_unix_socket_user_check.dart'
     show UserId;
@@ -161,10 +165,17 @@ final class _Rulings {
       const GrantStart(by: AllowedByPerson());
   static WebRequestsRuling _grantWebRequests(MakesWebRequests _) =>
       GrantWebRequests(
-        ruleFor: (_) => (rule: const FollowsNoRedirect(), by: _fakeRow),
+        ruleFor: (_) => (
+          rule: const FollowsNoRedirect(),
+          keeps: const KeepsWholeBody(),
+          by: _fakeRow,
+        ),
       );
-  static FetchRuling _grantFetch(FetchesFromWeb _) =>
-      GrantFetch(rule: const FollowsNoRedirect(), by: _fakeRow);
+  static FetchRuling _grantFetch(FetchesFromWeb _) => GrantFetch(
+    rule: const FollowsNoRedirect(),
+    keeps: const KeepsWholeBody(),
+    by: _fakeRow,
+  );
   static ReplyRuling _grantReply(RepliesToOwnConversation _) =>
       GrantReply(signIn: _signIn, by: _fakeRow);
 }
@@ -332,13 +343,19 @@ String _bodyText(String entry) =>
     entry.substring(entry.indexOf('\n', entry.indexOf('\n') + 1) + 1);
 
 /// Every decision entry the harness's logbook holds, read back as the
-/// airlock reads its own history.
+/// airlock reads its own history. A refusal of an undecided entry fails
+/// the test, since none of these tests writes one.
 List<AirlockDecisionOnAction> _decisions(Directory journalDir) => [
   for (final entry in _entries(journalDir))
     if (utf8
         .decode(entry, allowMalformed: true)
         .startsWith('${AirlockDecisionOnAction.kind}\n'))
-      AirlockDecisionOnAction.readFromHistory(_bodyOf(entry)),
+      switch (AirlockDecisionEntry.readFromHistory(_bodyOf(entry))) {
+        final AirlockDecisionOnAction decision => decision,
+        final AirlockRefusalOfUndecidedEntry refusal => throw StateError(
+          'expected a decision, found ${refusal.describe()}',
+        ),
+      },
 ];
 
 void main() {
@@ -733,10 +750,7 @@ void main() {
           .decode(e, allowMalformed: true)
           .startsWith('${AirlockDecisionOnAction.kind}\n'),
     );
-    expect(
-      AirlockRefusalOfUndecidedEntry.readFromHistory(_bodyOf(denial)),
-      refusal,
-    );
+    expect(AirlockDecisionEntry.readFromHistory(_bodyOf(denial)), refusal);
     final outcome = utf8.decode(
       entries.singleWhere(
         (e) => utf8
@@ -928,7 +942,10 @@ final class _DirectLink implements ProposesActions {
   final ReplyEndpointWithWriter? reply;
 
   @override
-  Future<Outcome<O>> propose<I, O>(Program<I, O> program, I input) async {
+  Future<Outcome<O>> propose<I, O extends Object>(
+    Program<I, O> program,
+    I input,
+  ) async {
     final decided = await _decide(
       on,
       program.proposal(input, at: ProposedForTheModelCall.at(place)),

@@ -4,7 +4,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:async/async.dart' show StreamGroup;
+import 'package:checked_json/checked_json.dart' show JsonObject;
 import 'package:is_airlock_api/is_airlock_api.dart';
+import 'package:is_content_id/is_content_id.dart' show ObjectId;
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
     show
         RepliesThroughDriverToAddress,
@@ -37,6 +39,9 @@ import 'package:is_model_vocabulary/is_model_vocabulary.dart'
     show ModelSignInName;
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
 import 'package:is_pool_user_vocabulary/is_pool_user_vocabulary.dart' show Suit;
+import 'package:is_shapes/is_shapes.dart' show EntryId, TrajectoryId;
+import 'package:is_tool_definition_vocabulary/is_tool_definition_vocabulary.dart'
+    show ProposalCheck;
 
 import 'allow_expiry.dart';
 import 'decide_reach.dart' show CallChoiceDecision;
@@ -509,21 +514,24 @@ Outcome<Never> _answerAfterRestart(DecisionHead head, Uint8List body) =>
 /// shapes [body] holds.
 String _whyDenied(Uint8List body) {
   try {
-    return AirlockRefusalOfUndecidedEntry.readFromHistory(body).why.why;
-  } on FormatException {
-    // Not a refusal, so a deny by the rules.
-  }
-  try {
-    if (AirlockDecisionOnAction.readFromHistory(body).decision case Deny(
-      :final why,
-    )) {
-      return why;
+    switch (AirlockDecisionEntry.readFromHistory(body)) {
+      case AirlockRefusalOfUndecidedEntry(:final why):
+        return why.why;
+      case AirlockDecisionOnAction(decision: Deny(:final why)):
+        return why;
+      case AirlockDecisionOnAction():
+        break;
     }
   } on FormatException {
     // Unreadable past its head; the head alone says it was denied.
   }
   return 'the airlock denied it';
 }
+
+/// A trajectory's makeup, its given tools unchecked: the airlock decides
+/// each proposal a tool makes when it arrives, by the rules.
+TrajectoryMakeup _readMakeup(JsonObject json) =>
+    TrajectoryMakeup.fromJson(json, check: ProposalCheck.none);
 
 final _admittedKind = Kind.parse('event-admitted-to-mission')!;
 final _rulesVersionKind = Kind.parse('rules-version')!;
@@ -1516,7 +1524,7 @@ Future<void> runAirlockService({
         switch (readForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
           recorded,
           logbookId: id,
-          trajectoryMakeup: TrajectoryMakeup.fromJson,
+          trajectoryMakeup: _readMakeup,
           rulesTable: RulesTable.fromJson,
         )) {
           case TrajectoryStarts<TrajectoryMakeup, RulesTable>(
@@ -1583,7 +1591,7 @@ Future<void> runAirlockService({
         switch (readForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
           recorded,
           logbookId: id,
-          trajectoryMakeup: TrajectoryMakeup.fromJson,
+          trajectoryMakeup: _readMakeup,
           rulesTable: RulesTable.fromJson,
         )) {
           case RulesVersionRead<TrajectoryMakeup, RulesTable>(
@@ -1648,7 +1656,7 @@ Future<void> runAirlockService({
         >(
           recorded,
           logbookId: id,
-          trajectoryMakeup: TrajectoryMakeup.fromJson,
+          trajectoryMakeup: _readMakeup,
           rulesTable: RulesTable.fromJson,
         )) {
           TrajectoryClosedRead<TrajectoryMakeup, RulesTable>(
@@ -1870,7 +1878,7 @@ Future<void> runAirlockService({
         switch (readForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
           recorded,
           logbookId: id,
-          trajectoryMakeup: TrajectoryMakeup.fromJson,
+          trajectoryMakeup: _readMakeup,
           rulesTable: RulesTable.fromJson,
         )) {
           case CallSettingsChosenRead<TrajectoryMakeup, RulesTable>(

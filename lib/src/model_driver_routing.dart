@@ -1,6 +1,6 @@
 import 'package:checked_json/checked_json.dart';
-import 'package:is_airlock_api/is_airlock_api.dart'
-    show DriverName, ModelDriver;
+import 'package:is_airlock_api/is_airlock_api.dart' show ModelDriver;
+import 'package:is_logbook_format/is_logbook_format.dart' show DriverName;
 import 'package:is_model_vocabulary/is_model_vocabulary.dart'
     show ModelSignInName;
 

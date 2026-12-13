@@ -17,14 +17,11 @@
 library;
 
 import 'package:is_airlock_api/is_airlock_api.dart'
-    show
-        EntryId,
-        TrajectoryId,
-        readOutcomeOfProposedAction,
-        outcomeOfProposedActionKind;
+    show readOutcomeOfProposedAction, outcomeOfProposedActionKind;
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart'
     show NothingRan, Outcome, Ran;
 import 'package:is_content_id/is_content_id.dart' show ObjectId;
+import 'package:is_shapes/is_shapes.dart' show EntryId, TrajectoryId;
 
 final class _Indexed {
   const _Indexed({

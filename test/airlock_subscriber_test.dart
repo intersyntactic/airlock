@@ -3,7 +3,9 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:checked_json/checked_json.dart' show JsonObject, JsonValue;
 import 'package:is_airlock/is_airlock.dart';
+import 'package:is_content_id/is_content_id.dart' show ObjectId;
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
     show
         BodyFieldName,
@@ -17,9 +19,12 @@ import 'package:is_logbook_format/is_logbook_format.dart'
     show
         DecisionBody,
         DenyHead,
+        DriverName,
         Kind,
         RefusalWithoutDetail,
         RefusedWithoutDetail;
+import 'package:is_shapes/is_shapes.dart'
+    show ActorId, EntryId, PersonName, RuleName, TrajectoryId;
 import 'package:is_unix_socket_user_check/is_unix_socket_user_check.dart'
     show UserId;
 import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
@@ -314,7 +319,7 @@ Future<EntryId> _propose(
 /// [proposedId]'s answer, if any of [harness]'s entries already carry one;
 /// waits up to [timeout] (polling every 20ms), rather than for a listener
 /// end `runAirlockService` never reaches.
-Future<({EntryId proposed, Object? result})?> _awaitAnswer(
+Future<({EntryId proposed, JsonValue result})?> _awaitAnswer(
   LogbookServiceHarness harness,
   EntryId proposedId, {
   Duration timeout = const Duration(seconds: 2),

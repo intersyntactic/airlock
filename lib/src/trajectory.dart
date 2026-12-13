@@ -6,6 +6,7 @@ library;
 
 import 'dart:async';
 
+import 'package:checked_json/checked_json.dart' show JsonObject;
 import 'package:is_airlock_api/is_airlock_api.dart';
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart';
 import 'package:is_file_request_vocabulary/is_file_request_vocabulary.dart';
@@ -15,6 +16,7 @@ import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
 import 'package:is_pool_user_vocabulary/is_pool_user_vocabulary.dart' show Suit;
 import 'package:is_program_request_vocabulary/is_program_request_vocabulary.dart';
 import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart';
+import 'package:is_shapes/is_shapes.dart' show EntryId, TrajectoryId;
 import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
     show Origin, WebPath;
 import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart';
@@ -542,7 +544,7 @@ Future<Outcome<String>> _bodyOf(
 /// first and the server said nothing posted; otherwise [StoppedPartway],
 /// with `done` the messages that posted, and its `why` naming a message
 /// whose fate is unknown.
-Future<Outcome<List<PostedMessage>>> _sendReply<Id>(
+Future<Outcome<List<PostedMessage>>> _sendReply<Id extends Object>(
   CarriesOutWebRequests web,
   List<GrantedRequest> requests,
   Outcome<Id> Function(WebResponse response) posted,

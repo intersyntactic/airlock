@@ -74,8 +74,13 @@ final class LogbookRefused implements Exception {
       RefusalWithoutDetail.driverLine => RefusalReach.theseBytes,
       RefusalWithoutDetail.notYet ||
       RefusalWithoutDetail.takingDriverProcessAlive => RefusalReach.tooEarly,
-      RefusalWithoutDetail.notOwner ||
+      // Refusals of kinds the airlock never sends: a take, and a
+      // driver-version-expected.
       RefusalWithoutDetail.expired ||
+      RefusalWithoutDetail.takeBody ||
+      RefusalWithoutDetail.takeUserNotSender ||
+      RefusalWithoutDetail.driverVersionExpectedBody ||
+      RefusalWithoutDetail.notOwner ||
       RefusalWithoutDetail.notInTheDriverUnit ||
       RefusalWithoutDetail.wrongVersion ||
       RefusalWithoutDetail.kindMayNotBeRoot ||
