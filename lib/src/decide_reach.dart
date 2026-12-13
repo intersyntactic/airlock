@@ -241,7 +241,7 @@ ReplyRuling _grantReplySignIn(
 
 /// Whether [rulesVersion] grants a fetch to [path] on [origin] as [signIn].
 /// Nothing is relied on beyond the rules yet: `leasedNow` and `pooled` are
-/// both empty until loop_launcher's lease-tracking entries exist (task 49).
+/// both empty until the logbook holds entries that track leases.
 FetchRuling _grantFetch(
   RulesVersion rulesVersion,
   Origin origin,

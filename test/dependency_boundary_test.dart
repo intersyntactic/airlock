@@ -1,13 +1,13 @@
 /// The airlock is the security core: a module that writes requests for a
 /// chat service is outside it, so `lib/` — the decide/trajectory core —
-/// never depends on one by name (Nick's ruling, 28 Nov — a `*_module`
-/// import ties every airlock release to a module's own tag, and puts
-/// chat-service code where it must not run). This test stops that coming
-/// back, the same way is_conversation_vocabulary's own
-/// test/dependency_boundary_test.dart guards its own narrower boundary.
+/// never depends on one by name: a `*_module` import ties every airlock
+/// release to a module's own tag, and puts chat-service code where it must
+/// not run. This test stops that coming back, the same way
+/// is_conversation_vocabulary's own test/dependency_boundary_test.dart
+/// guards its own narrower boundary.
 ///
-/// `bin/airlock_service.dart` is the one deliberate exception (task 126,
-/// Nick's call, 1 Dec): it wires `is_teams_module`'s `TeamsReplyRequests`
+/// `bin/airlock_service.dart` is the one deliberate exception: it wires
+/// `is_teams_module`'s `TeamsReplyRequests`
 /// directly into the `webAddressReplies` slot `runAirlockService` already
 /// takes as a plain function value, so wiring it there ties only the
 /// binary's own tag to teams_module's, never `lib/`'s.
@@ -41,13 +41,13 @@ Iterable<StringLiteral> _directiveUris(String source) sync* {
 /// Whether [packageName] is a module's: ends in `_module`.
 bool _isModulePackage(String packageName) => packageName.endsWith('_module');
 
-/// The one module dependency task 126 deliberately added, and only here:
+/// The one module dependency allowed, and only here:
 /// `bin/airlock_service.dart`'s wiring of `TeamsReplyRequests`.
 const _allowedModuleDependency = 'is_teams_module';
 
 void main() {
-  test('pubspec.yaml names no *_module dependency beyond the one bin/ wires '
-      '(task 126)', () {
+  test('pubspec.yaml names no *_module dependency beyond the one bin/ '
+      'wires', () {
     // cast-ok: pubspec.yaml's own top level is always a map.
     final pubspec =
         loadYaml(File('pubspec.yaml').readAsStringSync()) as YamlMap;
@@ -70,7 +70,7 @@ void main() {
   });
 
   test('no Dart file under lib/ imports a *_module package, and bin/ imports '
-      'none beyond the one task 126 wires', () {
+      'none beyond the one teams reply writer', () {
     final violations = <String>[];
     for (final dir in ['lib', 'bin']) {
       if (!Directory(dir).existsSync()) continue;
