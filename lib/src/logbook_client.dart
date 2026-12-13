@@ -186,9 +186,8 @@ final class LogbookClient implements SendsToTheLogbook {
     Uint8List body, {
     ObjectId? previous,
   }) async {
-    final result = await LogbookWriter(
-      socketPath,
-    ).write(Kind.parse(kind)!, body, previous: previous);
+    final result = await LogbookWriter(socketPath)
+        .write(Kind.parse(kind)!, body, previous: previous);
     return switch (result) {
       Written(:final entry) || AlreadyRecorded(:final entry) => entry,
       NotTip() => throw LogbookNotTip(previous),

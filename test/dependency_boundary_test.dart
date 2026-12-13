@@ -46,60 +46,62 @@ bool _isModulePackage(String packageName) => packageName.endsWith('_module');
 const _allowedModuleDependency = 'is_teams_module';
 
 void main() {
-  test(
-    'pubspec.yaml names no *_module dependency beyond the one bin/ wires '
-    '(task 126)',
-    () {
-      // cast-ok: pubspec.yaml's own top level is always a map.
-      final pubspec = loadYaml(File('pubspec.yaml').readAsStringSync()) as YamlMap;
-      final names = [
-        for (final section in ['dependencies', 'dev_dependencies'])
-          if (pubspec[section] case final YamlMap deps) ...deps.keys.cast<String>(),
-      ];
-      final violations = names.where(
-        (name) => _isModulePackage(name) && name != _allowedModuleDependency,
-      );
-      expect(
-        violations,
-        isEmpty,
-        reason: 'the airlock depends on no module beyond '
-            '$_allowedModuleDependency — it writes its own replies '
-            'otherwise',
-      );
-    },
-  );
+  test('pubspec.yaml names no *_module dependency beyond the one bin/ wires '
+      '(task 126)', () {
+    // cast-ok: pubspec.yaml's own top level is always a map.
+    final pubspec =
+        loadYaml(File('pubspec.yaml').readAsStringSync()) as YamlMap;
+    final names = [
+      for (final section in ['dependencies', 'dev_dependencies'])
+        if (pubspec[section] case final YamlMap deps)
+          ...deps.keys.cast<String>(),
+    ];
+    final violations = names.where(
+      (name) => _isModulePackage(name) && name != _allowedModuleDependency,
+    );
+    expect(
+      violations,
+      isEmpty,
+      reason:
+          'the airlock depends on no module beyond '
+          '$_allowedModuleDependency — it writes its own replies '
+          'otherwise',
+    );
+  });
 
-  test(
-    'no Dart file under lib/ imports a *_module package, and bin/ imports '
-    'none beyond the one task 126 wires',
-    () {
-      final violations = <String>[];
-      for (final dir in ['lib', 'bin']) {
-        if (!Directory(dir).existsSync()) continue;
-        for (final file in Directory(dir).listSync(recursive: true).whereType<File>()) {
-          if (!file.path.endsWith('.dart')) continue;
-          for (final literal in _directiveUris(file.readAsStringSync())) {
-            final target = literal.stringValue;
-            if (target == null) continue;
-            final uri = Uri.parse(target);
-            if (uri.scheme != 'package' || !_isModulePackage(uri.pathSegments.first)) {
-              continue;
-            }
-            if (dir == 'bin' && uri.pathSegments.first == _allowedModuleDependency) {
-              continue;
-            }
-            violations.add('${file.path}: $target');
+  test('no Dart file under lib/ imports a *_module package, and bin/ imports '
+      'none beyond the one task 126 wires', () {
+    final violations = <String>[];
+    for (final dir in ['lib', 'bin']) {
+      if (!Directory(dir).existsSync()) continue;
+      for (final file in Directory(
+        dir,
+      ).listSync(recursive: true).whereType<File>()) {
+        if (!file.path.endsWith('.dart')) continue;
+        for (final literal in _directiveUris(file.readAsStringSync())) {
+          final target = literal.stringValue;
+          if (target == null) continue;
+          final uri = Uri.parse(target);
+          if (uri.scheme != 'package' ||
+              !_isModulePackage(uri.pathSegments.first)) {
+            continue;
           }
+          if (dir == 'bin' &&
+              uri.pathSegments.first == _allowedModuleDependency) {
+            continue;
+          }
+          violations.add('${file.path}: $target');
         }
       }
-      expect(violations, isEmpty);
-    },
-  );
+    }
+    expect(violations, isEmpty);
+  });
 
   test('is_logbook, the logbook service the tests start, is a dev '
       'dependency only, and nothing under lib/ or bin/ imports it', () {
     // cast-ok: pubspec.yaml's own top level is always a map.
-    final pubspec = loadYaml(File('pubspec.yaml').readAsStringSync()) as YamlMap;
+    final pubspec =
+        loadYaml(File('pubspec.yaml').readAsStringSync()) as YamlMap;
     final dependencies = pubspec['dependencies'];
     expect(
       dependencies is YamlMap && dependencies.containsKey('is_logbook'),
@@ -109,13 +111,16 @@ void main() {
 
     final violations = <String>[];
     for (final dir in ['lib', 'bin']) {
-      for (final file in Directory(dir).listSync(recursive: true).whereType<File>()) {
+      for (final file in Directory(
+        dir,
+      ).listSync(recursive: true).whereType<File>()) {
         if (!file.path.endsWith('.dart')) continue;
         for (final literal in _directiveUris(file.readAsStringSync())) {
           final target = literal.stringValue;
           if (target == null) continue;
           final uri = Uri.parse(target);
-          if (uri.scheme == 'package' && uri.pathSegments.first == 'is_logbook') {
+          if (uri.scheme == 'package' &&
+              uri.pathSegments.first == 'is_logbook') {
             violations.add('${file.path}: $target');
           }
         }

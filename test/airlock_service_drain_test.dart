@@ -267,9 +267,9 @@ void main() {
     final airlock = Airlock(LogbookClient(harness.socketPath));
 
     final serviceDone = runAirlockService(
-      subscribe: () => LogbookReader(
-        harness.readSocketPath!,
-      ).subscribe(kinds: kindsTheAirlockReads),
+      subscribe: () =>
+          LogbookReader(harness.readSocketPath!)
+              .subscribe(kinds: kindsTheAirlockReads),
       airlock: airlock,
       proposalsEnabled: true,
       entryIndex: entryIndex,
