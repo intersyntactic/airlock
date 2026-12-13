@@ -72,7 +72,6 @@ Future<void> main() async {
   final stopRequested = ProcessSignal.sigterm.watch().first.then((_) {});
   final airlock = Airlock(
     LogbookClient(logbookSocket),
-    entryOn: entryIndex.entryOn,
     stopRequested: stopRequested,
   );
 
@@ -93,11 +92,6 @@ Future<void> main() async {
           LogbookReader(logbookReadSocket)
               .subscribe(kinds: kindsTheAirlockReads),
       airlock: airlock,
-      // The airlock reaches no driver yet: an allowed action is decided and
-      // written, and nothing carries it out until dispatch through the
-      // logbook is built.
-      driversFor: (suit) =>
-          (files: null, programs: null, web: null, model: null),
       proposalsEnabled: proposalsEnabled,
       entryIndex: entryIndex,
       writeRefusal: airlock.writeRefusal,

@@ -193,6 +193,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.26.0"
+  is_driver_version_check:
+    dependency: transitive
+    description:
+      name: is_driver_version_check
+      sha256: "7aad795a66646c27658f854ec94d4aa91f67fdc75b47604e78ddbe33f7985b76"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.5.0"
   is_file_request_vocabulary:
     dependency: "direct main"
     description:
@@ -213,10 +221,10 @@ packages:
     dependency: "direct dev"
     description:
       name: is_logbook
-      sha256: "9131a626bdf69132872dcd4aa7c4034c6fa6998e6cdb89c131f0ca60ce2d76f8"
+      sha256: "89f3f6398faf7940bdbb98ab1a61454f4f360f921712be0db0e0ada519e630a6"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.12.0"
   is_logbook_client:
     dependency: "direct main"
     description:

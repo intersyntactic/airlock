@@ -1,44 +1,35 @@
 # is_airlock
 
-An [`Airlock<R, P>`](https://github.com/intersyntactic/airlock_api) that
-decides and writes to the logbook under `is_airlock_api`, sending every
-entry to `is_logbook`'s one writer over a [`LogbookClient`](lib/src/logbook_client.dart).
+The airlock: it follows the logbook, decides each action an agent loop
+proposes under `is_airlock_api` and the rules in force, and writes the
+decision back to `is_logbook`'s one writer over a
+[`LogbookClient`](lib/src/logbook_client.dart). It carries out nothing
+itself.
 
-```dart
-import 'package:is_airlock/is_airlock.dart';
+## How an allowed action reaches a driver
 
-final airlock = Airlock<MyRules, MyPlace>(
-  LogbookClient('/run/intersyntactic-logbook/writer.sock'),
-  decide: (trajectory, reach, rules) => rules.allows(reach)
-      ? const Allow(by: DecidedBy.rules)
-      : const Deny('not under these rules', by: DecidedBy.rules),
-  entryOn: entryIndex.entryOn,
-  rawEntry: entryIndex.raw,
-  registryByScheme: {
-    ExternalSystemScheme.parse('teams')!: (
-      module: const TeamsRequestsAnsweringEvents(),
-      signIn: teamsSignIn,
-    ),
-  },
-);
-```
+A decision is its own chain, attached to the proposal it decides.
 
-## Policy is the app's, not this package's
+- A **deny** is answered at once: the airlock writes `NothingRan` with
+  the deny's reason, extending the decision, so the loop waiting on the
+  proposal hears why.
+- An **allow** names the driver that may run it and a `validUntil`. That
+  driver takes it from the logbook with a `take` entry extending the
+  decision, carries it out, and writes the outcome itself.
+- An allow **no driver takes** is answered `NothingRan` by the airlock
+  once its `validUntil` has passed, so the model hears that nothing ran
+  and may propose it again. The logbook refuses that answer as `not-yet`
+  until its own clock is past `validUntil`, and accepts a take until
+  then, so the airlock writes it strictly after `validUntil` and again
+  after each `not-yet`. Whichever of the take and the expiry lands first
+  holds the chain.
+- On a restart the airlock reads its decisions back. A deny with nothing
+  after it is answered; an allow with nothing after it is expired from
+  its own `validUntil`; a taken allow is its driver's to finish.
 
-A trajectory's `decide` needs to know what `R`, its rules, actually
-allow — and `R` is whatever the app defines. Rather than guess at a shape
-for it, `Airlock` takes `decide` as a function. `P`, the host's
-place-in-a-turn type that every entry carries, is likewise never read
-here: it is logged however it prints, and nothing more. `entryOn` and
-`rawEntry` are given as functions for the same reason: following the
-logbook for what it holds is this package's to build
-([`EntryIndex`](lib/src/entry_index.dart)), but is not `Airlock`'s own
-concern.
-
-`registryByScheme` is which module builds the requests answering an
-event, and which sign-in they go as, keyed by the scheme of the event's
-address in its external system (`teams` of `teams:19:abc@thread.v2`):
-one entry per relay whose events this airlock can answer.
+What the rules allow is the caller's to say, one ruling per kind of
+reach, handed to `runAirlockService`; see `bin/airlock_service.dart` for
+the rulings the service uses.
 
 ## What the airlock does not do
 
@@ -100,8 +91,10 @@ AIRLOCK_PROPOSALS_ENABLED=1 \
 ```
 
 `bin/airlock_service.dart`'s doc comment says what each variable holds.
-The airlock reads its own `airlock-decision-on-action` entries back on
-start, so the logbook's read grant for its user must include that kind.
+The logbook's read grant for the airlock's user must include every kind
+`kindsTheAirlockReads` names (`dart run bin/subscribed_kinds.dart` prints
+them), among them its own `airlock-decision-on-action` entries and the
+drivers' `take` entries, which a restart reads back.
 
 This binary holds no logbook of its own, so it needs no code hash and
 nothing from a compiled-build story of its own — that concern belongs

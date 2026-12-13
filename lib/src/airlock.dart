@@ -28,8 +28,6 @@ import 'package:is_docking_station_api/trajectory_followers.dart'
         TrajectoryStarts,
         UnreadableForTrajectoryFollowers,
         readForTrajectoryFollowers;
-import 'package:is_file_request_vocabulary/is_file_request_vocabulary.dart'
-    show FileRequest;
 import 'package:is_flight_rules/is_flight_rules.dart';
 import 'package:is_logbook_client/is_logbook_client.dart'
     show CaughtUp, Entry, Subscribed;
@@ -43,7 +41,6 @@ import 'package:is_shapes/is_shapes.dart' show EntryId, TrajectoryId;
 import 'package:is_tool_definition_vocabulary/is_tool_definition_vocabulary.dart'
     show ProposalCheck;
 
-import 'allow_expiry.dart';
 import 'decide_reach.dart' show CallChoiceDecision;
 import 'entry_index.dart';
 import 'logbook_client.dart';
@@ -56,11 +53,7 @@ import 'trajectory.dart';
 /// Deciding itself is `is_airlock_api`'s own [ProposalToDecide.decided],
 /// called before a [Trajectory] is ever reached (see `runAirlockService`'s
 /// own `consider`): this type only ever writes what was already decided,
-/// and what became of it.
-///
-/// [entryOn] is given as a function, since following the logbook for what
-/// it holds is genuinely this package's to build (see
-/// lib/src/entry_index.dart), but is not this type's own concern.
+/// and how a decision no driver answered ended.
 final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// [sleep] is what [writeResult] waits on between retries of a failed
   /// write, the real clock by default — passed in so a test can make it
@@ -71,27 +64,14 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// [StoppedBeforeTheLogbookAnswered], which leaves it as a crash would.
   /// Pass the same signal [runAirlockService] drains on. Null means
   /// nothing stops the retries.
-  Airlock(
-    this._logbook, {
-    required this._entryOn,
-    this._sleep = _delay,
-    this._now = _readTheSystemClock,
-    Future<void>? stopRequested,
-  }) : _stopRequested = stopRequested {
+  Airlock(this._logbook, {this._sleep = _delay, Future<void>? stopRequested})
+    : _stopRequested = stopRequested {
     stopRequested?.then((_) => _stopSeen = true);
   }
 
   final SendsToTheLogbook _logbook;
   final Future<void>? _stopRequested;
   var _stopSeen = false;
-
-  /// Reads the time a grant's retries stop at, its allow's `validUntil`.
-  final DateTime Function() _now;
-  final Future<Outcome<({String kind, String body})>> Function(
-    TrajectoryId trajectory,
-    EntryId entry,
-  )
-  _entryOn;
   final Future<void> Function(Duration duration) _sleep;
 
   /// The logbook entry [writeDecision] wrote for a decision, so
@@ -99,12 +79,6 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// by anything other than being the same object [Trajectory.consider]
   /// passes to both calls in turn.
   final _decisionHash = <AirlockDecisionOnAction, ObjectId>{};
-
-  @override
-  Future<Outcome<({String kind, String body})>> entryOn(
-    TrajectoryId trajectory,
-    EntryId entry,
-  ) => _entryOn(trajectory, entry);
 
   /// Writes [decision] under [AirlockDecisionOnAction.kind], as
   /// [AirlockDecisionOnAction.toEntryBody] encodes it: `is_logbook`'s own
@@ -229,9 +203,7 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// decode exactly that back, and a human line there would leave it
   /// waiting forever instead of failing loudly.
   ///
-  /// The action already ran by the time this is called, so its effect —
-  /// a web request sent, a program started — cannot be undone by failing
-  /// to record it. A [LogbookFailed] write (the logbook unreachable, or
+  /// A [LogbookFailed] write (the logbook unreachable, or
   /// no telling whether it landed) retries with backoff until it answers,
   /// rather than crashing the whole service: retrying this exact write is
   /// safe even if the first attempt landed, since [LogbookClient.send]
@@ -263,103 +235,38 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
     } on LogbookRefused catch (e) {
       if (e.reach != RefusalReach.theseBytes) rethrow;
       final why = 'the logbook could not keep its result: ${e.why}';
-      await _answerInstead(decision, previous, switch (decision.decision) {
-        Deny() => NothingRan(why),
-        Allow() => StoppedPartway(why: why, done: null),
-      });
+      await _answerInstead(decision, previous, NothingRan(why));
       return false;
     }
   }
 
-  /// Writes [request] as a [fileRequestGrantedKind] entry extending
-  /// [decision]'s chain, naming [suit], and clears [decision] from
-  /// [_decisionHash]: a grant gets no [writeResult] of its own, so
-  /// nothing here is left to leak. A [LogbookFailed] write retries the
-  /// same bytes with backoff: a restart could only answer the bare
-  /// decision as stopped partway, though nothing has run. The retries
-  /// stop once the allow's `validUntil` has passed, and the proposal is
-  /// answered as never run, so no driver acts on an expired allow. A
-  /// grant too large or the wrong shape to keep, such as a write of a
-  /// very large file, is answered by a small outcome in its place.
+  /// Writes [allowExpired] extending [decision], an allow no driver took.
+  /// [decision] stays in [_decisionHash] while the logbook says `not-yet`,
+  /// a [LogbookRefused] this rethrows, so the caller can write it again.
+  /// Returns false when another entry extends the decision first: a
+  /// driver's take, which is the driver's to answer.
   @override
-  Future<void> writeFileGrant(
-    AirlockDecisionOnAction decision,
-    Suit suit,
-    FileRequest request,
-  ) async {
-    final previous = _decisionHash.remove(decision);
+  Future<bool> writeExpired(AirlockDecisionOnAction decision) async {
+    final previous = _decisionHash[decision];
     if (previous == null) {
       throw StateError(
-        '${decision.trajectoryId}: writeFileGrant called before writeDecision',
+        '${decision.trajectoryId}: writeExpired called before writeDecision',
       );
     }
-    final body = utf8.encode(
-      jsonEncode(fileRequestGrantedToJson(decision.proposed, suit, request)),
-    );
-    try {
-      for (var attempt = 0; ; attempt++) {
-        // Checked before every retry, after its backoff. If an earlier
-        // attempt landed after all, this answer loses the tip to it and
-        // the grant stands: only its driver can still refuse it then.
-        if (decision.decision case final Allow<Object> allow
-            when attempt > 0 && allow.hasExpiredAt(_now())) {
-          await _answerInstead(
-            decision,
-            previous,
-            const NothingRan('its allow expired before its grant was kept'),
-          );
-          return;
-        }
-        try {
-          await _logbook.send(
-            fileRequestGrantedKind,
-            body,
-            previous: previous,
-          );
-          return;
-        } on LogbookFailed {
-          await _waitToRetry(attempt);
-        }
-      }
-    } on LogbookNotTip {
-      return;
-    } on LogbookRefused catch (e) {
-      switch (e.reach) {
-        case RefusalReach.answeredElsewhere:
-          return;
-        case RefusalReach.theseBytes:
-          await _answerInstead(
-            decision,
-            previous,
-            NothingRan('the logbook could not keep its grant: ${e.why}'),
-          );
-        // A decision's chain never closes, so these refuse every grant.
-        case RefusalReach.missionEnded ||
-            RefusalReach.trajectoryClosed ||
-            RefusalReach.noTrajectory ||
-            RefusalReach.tooEarly ||
-            RefusalReach.everyWriteLikeIt:
-          rethrow;
-      }
-    }
+    final answered = await _answerInstead(decision, previous, allowExpired);
+    _decisionHash.remove(decision);
+    return answered;
   }
 
   /// Answers [proposed] with [result], extending [extending]: a decision
-  /// found with no outcome after it on a restart, or a file grant (or the
-  /// `file-request-taken` extending it) whose suit stopped serving before
-  /// answering. [result] carries no success value: whatever was never
-  /// carried out is [NothingRan], and whatever may or may not have been
-  /// is [StoppedPartway] with `done: null`, never safe to retry as if
-  /// nothing ran.
+  /// found with no outcome after it on a restart, a deny's [NothingRan] or
+  /// an untaken allow's [allowExpired].
   ///
   /// The logbook's tip check makes this mutually exclusive with any other
-  /// outcome: if one landed first, [extending] is no longer the tip, and
-  /// this returns false, "already answered elsewhere". A [LogbookFailed]
-  /// write is retried with backoff until it answers, as in [writeResult].
-  /// Any refusal throws: the logbook never freezes a decision's chain, and
-  /// [result]'s bytes are this package's own small encoding, so a refusal
-  /// here refuses every outcome alike (the sender table, a hole), and the
-  /// loop would wait either way.
+  /// entry: if a take or an outcome landed first, [extending] is no longer
+  /// the tip, and this returns false. A [LogbookFailed] write is retried
+  /// with backoff until it answers, as in [writeResult]. Any refusal
+  /// throws, `not-yet` among them, which the caller writes again later.
   Future<bool> writeOutcomeExtending({
     required EntryId proposed,
     required ObjectId extending,
@@ -495,20 +402,53 @@ DateTime _readTheSystemClock() => DateTime.now();
 Duration _backoff(int attempt) =>
     Duration(milliseconds: 200 << attempt.clamp(0, 7));
 
-/// The outcome for a decision found with none after it, as on a restart
-/// after the airlock stopped between the two writes. Nothing ran after a
-/// deny. After an allow, whether it ran is unknown, so it must never be
-/// read as safe to retry.
-Outcome<Never> _answerAfterRestart(DecisionHead head, Uint8List body) =>
-    switch (head) {
-      AllowHead() => const StoppedPartway(
-        why:
-            'the airlock stopped after allowing it, before recording '
-            'what came of it',
-        done: null,
-      ),
-      DenyHead() => NothingRan(_whyDenied(body)),
+/// A decision the backlog shows with nothing extending it yet.
+sealed class _OpenDecision {
+  const _OpenDecision(this.decision);
+
+  /// The decision entry an answer extends.
+  final ObjectId decision;
+}
+
+/// A deny not yet answered: its [NothingRan] is written at once.
+final class _OpenDeny extends _OpenDecision {
+  const _OpenDeny(super.decision, this.why);
+
+  final String why;
+}
+
+/// An allow no driver has taken: expired once [validUntil] has passed. A
+/// null [validUntil] is an allow whose body can't be read; its expiry is
+/// written at once and again on every `not-yet` until the logbook keeps it.
+final class _OpenAllow extends _OpenDecision {
+  const _OpenAllow(super.decision, this.validUntil);
+
+  final DateTime? validUntil;
+}
+
+/// The decision [decision], whose head is [head] and whose bytes are
+/// [body], as an open decision.
+_OpenDecision _openDecision(
+  ObjectId decision,
+  DecisionHead head,
+  Uint8List body,
+) => switch (head) {
+  AllowHead() => _OpenAllow(decision, _validUntilOf(body)),
+  DenyHead() => _OpenDeny(decision, _whyDenied(body)),
+};
+
+/// The `validUntil` of the allow [body] holds; null when it can't be read.
+DateTime? _validUntilOf(Uint8List body) {
+  try {
+    return switch (AirlockDecisionEntry.readFromHistory(body)) {
+      AirlockDecisionOnAction(decision: final Allow<Object> allow) =>
+        allow.validUntil,
+      AirlockDecisionOnAction() || AirlockRefusalOfUndecidedEntry() => null,
     };
+  } on FormatException {
+    return null;
+  }
+}
 
 /// The words a deny entry gives for itself, whichever of the two deny
 /// shapes [body] holds.
@@ -539,13 +479,8 @@ final _assignedKind = Kind.parse('users-assigned-to-trajectory')!;
 final _proposedKind = Kind.parse(ActionProposedByAgentLoop.kind)!;
 final _resultKind = Kind.parse(outcomeOfProposedActionKind)!;
 final _decisionKind = Kind.parse(AirlockDecisionOnAction.kind)!;
-final _fileRequestGrantedKind = Kind.parse(fileRequestGrantedKind)!;
-final _fileDriverServingKind = Kind.parse('file-driver-serving')!;
-final _fileDriverStoppedKind = Kind.parse('file-driver-stopped')!;
-final _fileRequestTakenKind = Kind.parse('file-request-taken')!;
+final _takeKind = Kind.take;
 final _trajectoryClosedKind = Kind.trajectoryClosed;
-final _modelRequestKind = Kind.parse(ModelRequestFromPieces.kind)!;
-final _modelRequestPieceKind = Kind.parse(ModelRequestPiece.kind)!;
 final _callSettingsChosenKind = Kind.parse('call-settings-chosen')!;
 final _allowedCallSettingsChoiceKind = Kind.parse(
   AirlockAllowedCallSettingsChoice.kind,
@@ -566,13 +501,8 @@ final kindsTheAirlockReads = {
   _proposedKind,
   _resultKind,
   _decisionKind,
-  _fileRequestGrantedKind,
-  _fileDriverServingKind,
-  _fileDriverStoppedKind,
-  _fileRequestTakenKind,
+  _takeKind,
   _trajectoryClosedKind,
-  _modelRequestKind,
-  _modelRequestPieceKind,
   _callSettingsChosenKind,
   _allowedCallSettingsChoiceKind,
   _refusedCallSettingsChoiceKind,
@@ -582,6 +512,27 @@ final kindsTheAirlockReads = {
 /// its own type, never mistaken for a real [Subscribed] item.
 final class _Drain {
   const _Drain();
+}
+
+/// An untaken allow on [proposed] whose expiry is due: [write] answers it
+/// [allowExpired], on its [attempt]th try.
+final class _ExpiryDue {
+  const _ExpiryDue(this.proposed, this.write, {required this.attempt});
+
+  final EntryId proposed;
+  final Future<bool> Function() write;
+  final int attempt;
+
+  /// The same expiry, tried once more.
+  _ExpiryDue get again => _ExpiryDue(proposed, write, attempt: attempt + 1);
+}
+
+/// How long from [now] until a moment strictly after [validUntil], which is
+/// the first moment the logbook keeps an untaken allow's expiry: it refuses
+/// one at `validUntil` itself as `not-yet`, and still accepts a take then.
+Duration _untilPast(DateTime validUntil, DateTime now) {
+  final wait = validUntil.difference(now) + const Duration(milliseconds: 1);
+  return wait.isNegative ? Duration.zero : wait;
 }
 
 /// [a] and [b], interleaved as each fires — but, unlike [StreamGroup.merge],
@@ -678,129 +629,6 @@ _Assigned? _decodeAssigned(Uint8List body) {
   return null;
 }
 
-/// [fileRequestGrantedToJson]'s `proposed` and `suit` fields, read back;
-/// null when [body] is not that shape. [runAirlockService] never reads
-/// its `request`: that is the file driver's alone to carry out.
-({EntryId proposed, Suit suit})? _decodeFileRequestGranted(Uint8List body) {
-  final Object? json;
-  try {
-    json = jsonDecode(utf8.decode(body));
-  } on FormatException {
-    return null;
-  }
-  if (json
-      case {
-        'proposed': final String proposed,
-        'suit': final String suit,
-        'request': final Object? _,
-      }
-      when json.length == 3) {
-    return switch ((EntryId.parse(proposed), Suit.parse(suit))) {
-      (final p?, final s?) => (proposed: p, suit: s),
-      _ => null,
-    };
-  }
-  return null;
-}
-
-/// `file-driver-serving`'s `suit` and `run` fields, read back; null when
-/// [body] is not exactly that shape. `run` is systemd's own
-/// `$INVOCATION_ID` for this run of the unit — a fresh 128-bit id each
-/// time, opaque here, compared only for equality, never parsed: it is
-/// what tells two same-suit servings apart when the logbook would
-/// otherwise dedupe two root entries of one kind and one body to a
-/// single one (file_driver's own fix, found testing this).
-({Suit suit, String run})? _decodeFileDriverServing(Uint8List body) {
-  final Object? json;
-  try {
-    json = jsonDecode(utf8.decode(body));
-  } on FormatException {
-    return null;
-  }
-  if (json case {'suit': final String suit, 'run': final String run}
-      when json.length == 2) {
-    return switch (Suit.parse(suit)) {
-      final s? => (suit: s, run: run),
-      null => null,
-    };
-  }
-  return null;
-}
-
-/// `file-driver-stopped`'s `suit` and `run` fields, read back; null when
-/// [body] is not exactly that shape. `result` (systemd's own
-/// `$SERVICE_RESULT`) is checked for shape but never read further: why
-/// a suit stopped serving doesn't change how its pending grants are
-/// answered. `run` is the same opaque id [_decodeFileDriverServing]
-/// reads: a stopped only ends the serving with the same run, never a
-/// run it has already been superseded by.
-({Suit suit, String run})? _decodeFileDriverStopped(Uint8List body) {
-  final Object? json;
-  try {
-    json = jsonDecode(utf8.decode(body));
-  } on FormatException {
-    return null;
-  }
-  if (json
-      case {
-        'suit': final String suit,
-        'run': final String run,
-        'result': final String _,
-      }
-      when json.length == 3) {
-    return switch (Suit.parse(suit)) {
-      final s? => (suit: s, run: run),
-      null => null,
-    };
-  }
-  return null;
-}
-
-/// `file-request-taken`'s `proposed` field, read back; null when [body]
-/// is not exactly that shape.
-EntryId? _decodeFileRequestTaken(Uint8List body) {
-  final Object? json;
-  try {
-    json = jsonDecode(utf8.decode(body));
-  } on FormatException {
-    return null;
-  }
-  return switch (json) {
-    {'proposed': final String proposed} when json.length == 1 => EntryId.parse(
-      proposed,
-    ),
-    _ => null,
-  };
-}
-
-/// One `file-request-granted` entry [runAirlockService] has not yet seen
-/// answered: [suit]'s own driver, until its [taken] is seen too, then
-/// whichever of the driver's own outcome or [endServing]'s reaches the
-/// logbook first.
-final class _PendingFileGrant {
-  _PendingFileGrant({
-    required this.suit,
-    required this.run,
-    required this.grant,
-  });
-
-  final Suit suit;
-
-  /// The run [suit] was serving under when the grant was read; null when
-  /// none was. A taken read once that run is no longer the open one is
-  /// answered then, since no stop of that run is left to answer it.
-  final String? run;
-
-  /// The grant entry's own id: what an outcome extends when [taken] is
-  /// never seen — the driver never reached it.
-  final ObjectId grant;
-
-  /// The `file-request-taken` entry's own id, once one names this
-  /// grant's `proposed`: what an outcome extends instead, since the
-  /// driver may have carried the request out before stopping.
-  ObjectId? taken;
-}
-
 /// [body] read as an [AirlockAllowedCallSettingsChoice]; null when it is
 /// not valid UTF-8, not JSON, or not that shape.
 AirlockAllowedCallSettingsChoice? _decodeAllowedCallSettingsChoice(
@@ -877,9 +705,20 @@ final class _Buffered {
 /// A decision starts a chain of its own, attached to the proposal it
 /// names, and the logbook keeps one decision per proposal (a second is
 /// refused as `decided-again`). Before deciding anything new, this
-/// rebuilds from the backlog which proposals are answered (an outcome or
-/// a file grant on their decision's chain) and which were decided with no
-/// answer yet, which it answers rather than decides again.
+/// rebuilds from the backlog which proposals are answered (an outcome on
+/// their decision's chain), which a driver took, and which were decided
+/// with nothing after the decision yet, which it answers rather than
+/// decides again.
+///
+/// The airlock carries out nothing itself. A deny is answered at once. An
+/// allow is left on the logbook for its driver to take; one no driver takes
+/// is answered [allowExpired] once its `validUntil` has passed, which a
+/// restart arms again from the decision it reads back. A due expiry is one
+/// more item in this loop, beside the logbook's own entries, so it is
+/// written in turn and stops the service the same way any write does. The
+/// logbook refuses it as `not-yet` until its own clock passes
+/// `validUntil`, and then it is written again after a backoff; a take
+/// landing first leaves it to the driver.
 ///
 /// Every write answers a [LogbookRefused] by its [RefusalReach]: a
 /// proposal answered elsewhere is left to that answer; an allow that
@@ -887,11 +726,6 @@ final class _Buffered {
 /// answered by a small entry in their place; and a refusal that would
 /// refuse every write like it stops the service, since nothing could go
 /// on and a running service would hide it.
-///
-/// [driversFor] picks a trajectory's drivers from its own suit. The
-/// `files` slot stays `null` always: an allowed file action is granted to
-/// a separate program instead of running through a driver here (see the
-/// grant case below).
 ///
 /// Nothing is decided until the backlog has fully arrived ([CaughtUp]):
 /// every `proposed` entry found before then is held in [_Buffered] rather
@@ -911,7 +745,8 @@ final class _Buffered {
 /// chain ownership is confirmed live (infra-5e's `AIRLOCK_PROPOSALS_ENABLED`).
 ///
 /// An allow is valid for [allowValidFor] from the time [now] gives when it
-/// is decided.
+/// is decided. [sleep] is what an expiry waits on, until its allow's
+/// `validUntil` and between `not-yet` retries.
 ///
 /// Returns once [drainOn] fires and the entry in hand is finished, or once
 /// the subscription ends. Throws [StoppedBeforeTheLogbookAnswered] when the
@@ -920,7 +755,6 @@ final class _Buffered {
 Future<void> runAirlockService({
   required Stream<Subscribed> Function() subscribe,
   required DecidesActionsAndWritesToTheLogbook airlock,
-  required Drivers Function(Suit suit) driversFor,
   required bool proposalsEnabled,
   required EntryIndex entryIndex,
   required Future<void> Function(AirlockRefusalOfUndecidedEntry refusal)
@@ -974,6 +808,7 @@ Future<void> runAirlockService({
   Stream<void> drainOn = const _WatchesProcessSigterm(),
   Duration allowValidFor = const Duration(minutes: 5),
   DateTime Function() now = _readTheSystemClock,
+  Future<void> Function(Duration duration) sleep = _delay,
 }) async {
   final rulesOf = <TrajectoryId, TrajectoryMakeup>{};
   final suitOf = <TrajectoryId, Suit>{};
@@ -984,80 +819,43 @@ Future<void> runAirlockService({
   var caughtUp = false;
 
   // The proposal each decision chain answers, by every entry on it this
-  // service reads (the decision, its file grant, the grant's taken), so
-  // an outcome's proposal comes from the chain it extends, not from what
-  // its body claims.
+  // service reads (the decision, and a driver's take of it), so an
+  // outcome's proposal comes from the chain it extends, not from what its
+  // body claims.
   final proposalOfChainEntry = <ObjectId, EntryId>{};
 
-  // A decision with no outcome after it yet: what to answer its proposal
-  // with if the backlog ends that way, which happens when the service
-  // stopped between the two writes. The logbook keeps one decision per
-  // proposal, so deciding it again would be refused.
-  final decidedUnanswered =
-      <EntryId, ({ObjectId decision, Outcome<Never> answer})>{};
+  // A decision with nothing after it yet, as the backlog left it: a deny
+  // to answer, or an allow to expire if no driver takes it. The logbook
+  // keeps one decision per proposal, so deciding it again would be
+  // refused.
+  final decidedUnanswered = <EntryId, _OpenDecision>{};
 
-  // The file-grants-through-the-logbook design: a suit's driver is
-  // serving, under its own run (systemd's `$INVOCATION_ID`, opaque
-  // here), from its own `file-driver-serving` entry until the
-  // `file-driver-stopped` naming that same run. A new `serving` for a
-  // different run ends whichever run was open before it, even with no
-  // `stopped` in between (a power loss) — a `stopped` for a run that
-  // isn't the one open never ends anything, since it is already-stale.
-  // Rebuilt from the backlog the same way as [answered], before
-  // anything is decided.
-  final openRunOf = <Suit, String>{};
+  // Proposals whose allow a driver took: the driver answers each, so the
+  // airlock never expires one.
+  final taken = <EntryId>{};
 
-  // Keyed by `proposed`, not by suit: an outcome answering a grant (the
-  // driver's own, or [endServing]'s) names only `proposed`, so removing
-  // it from here never needs to know which suit it was.
-  final pendingFileGrants = <EntryId, _PendingFileGrant>{};
-
-  // [suitIsServing] is [openRunOf.containsKey] bound once rather than
-  // rebuilt per call, so every trajectory the suit builds shares the
-  // one live map.
-  bool suitIsServing(Suit suit) => openRunOf.containsKey(suit);
-
-  // A suit's driver stopped serving (explicitly, or because a new run
-  // superseded it with no stopped in between): every grant of [suit]'s
-  // still pending gets the answer its own tip decides — [NothingRan]
-  // extending the grant itself, or [StoppedPartway] extending its
-  // `taken`, since the driver may have carried the request out before
-  // stopping. An outcome that is not the tip leaves the grant pending:
-  // the entry that landed first is the driver's outcome, which clears it
-  // when read, or its `taken`, which answers it when read with no run
-  // open. Any refusal stops the service with the grant still pending, so
-  // a restart, reading the same stop, answers it again.
-  Future<void> endServing(Suit suit) async {
-    final pending = [
-      for (final entry in pendingFileGrants.entries)
-        if (entry.value.suit == suit) entry,
-    ];
-    for (final MapEntry(key: proposed, value: grant) in pending) {
-      final taken = grant.taken;
-      final answeredNow = await writeOutcomeExtending(
-        proposed: proposed,
-        extending: taken ?? grant.grant,
-        result: taken == null
-            ? NothingRan('no file driver is serving $suit')
-            : const StoppedPartway(
-                why: 'the file driver stopped before answering',
-                done: null,
-              ),
-      );
-      if (answeredNow) {
-        pendingFileGrants.remove(proposed);
-      } else {
-        // The entry that landed first may be the driver's outcome, which
-        // clears the grant when it is read, or its `taken`, which answers
-        // the grant when it is read with no run open.
-        say(
-          '${proposed.hex}: not answered as $suit stopped serving: '
-          'another entry extends it first',
-        );
-      }
-    }
-    openRunOf.remove(suit);
+  // Expiries that have come due, merged into this loop beside the
+  // logbook's own entries. Closed when the loop ends, so a sleep finishing
+  // after that adds nothing.
+  final dueExpiries = StreamController<_ExpiryDue>();
+  void expireAfter(Duration wait, _ExpiryDue due) {
+    unawaited(
+      sleep(wait).then((_) {
+        if (!dueExpiries.isClosed) dueExpiries.add(due);
+      }),
+    );
   }
+
+  // [proposed]'s allow, expired by [write] once [validUntil] has passed,
+  // or at once when it is null.
+  void expireUntaken(
+    EntryId proposed,
+    Future<bool> Function() write,
+    DateTime? validUntil,
+  ) => expireAfter(
+    validUntil == null ? Duration.zero : _untilPast(validUntil, now()),
+    _ExpiryDue(proposed, write, attempt: 0),
+  );
 
   // Call-settings judging: the trajectory a relayed event's
   // own admission named it onto — the choice names only the event, never
@@ -1232,16 +1030,7 @@ Future<void> runAirlockService({
     final makeup = rulesOf[id];
     final suit = suitOf[id];
     if (makeup == null || suit == null) return null;
-    return trajectories[id] = Trajectory(
-      id: id,
-      drivers: driversFor(suit),
-      airlock: airlock,
-      suit: suit,
-      suitIsServing: suitIsServing,
-      webAddressReplies: webAddressReplies,
-      pinnedBodyReplies: pinnedBodyReplies,
-      now: now,
-    );
+    return trajectories[id] = Trajectory(id: id, airlock: airlock, suit: suit);
   }
 
   Future<void> consider(_Buffered entry) async {
@@ -1314,7 +1103,16 @@ Future<void> runAirlockService({
           return;
         }
         final notKept = await trajectory.consider(decided);
-        if (notKept == null) return;
+        if (notKept == null) {
+          if (decided.decision case final Allow<Object> allow) {
+            expireUntaken(
+              entry.id,
+              () => airlock.writeExpired(decided),
+              allow.validUntil,
+            );
+          }
+          return;
+        }
         answered.add(entry.id);
         final why = notKept.why;
         switch (notKept) {
@@ -1374,22 +1172,40 @@ Future<void> runAirlockService({
       say('${entry.id.hex}: already answered, skipping');
       return;
     }
-    final decided = decidedUnanswered.remove(entry.id);
-    if (decided == null) {
-      await consider(entry);
+    if (taken.contains(entry.id)) {
+      say('${entry.id.hex}: taken by its driver, which answers it');
       return;
     }
-    final answeredNow = await writeOutcomeExtending(
-      proposed: entry.id,
-      extending: decided.decision,
-      result: decided.answer,
-    );
-    answered.add(entry.id);
-    say(
-      answeredNow
-          ? '${entry.id.hex}: decided before a restart, answered now'
-          : '${entry.id.hex}: decided before a restart, answered elsewhere',
-    );
+    switch (decidedUnanswered.remove(entry.id)) {
+      case null:
+        await consider(entry);
+      case _OpenDeny(:final decision, :final why):
+        final answeredNow = await writeOutcomeExtending(
+          proposed: entry.id,
+          extending: decision,
+          result: NothingRan(why),
+        );
+        answered.add(entry.id);
+        say(
+          answeredNow
+              ? '${entry.id.hex}: denied before a restart, answered now'
+              : '${entry.id.hex}: denied before a restart, answered elsewhere',
+        );
+      case _OpenAllow(:final decision, :final validUntil):
+        say(
+          '${entry.id.hex}: allowed before a restart and not yet taken, '
+          'expiring it if no driver takes it',
+        );
+        expireUntaken(
+          entry.id,
+          () => writeOutcomeExtending(
+            proposed: entry.id,
+            extending: decision,
+            result: allowExpired,
+          ),
+          validUntil,
+        );
+    }
   }
 
   /// [id] just became buildable (or, for the unreadable-admission case
@@ -1440,7 +1256,10 @@ Future<void> runAirlockService({
   // alone did before [drainOn] was merged in.
   final merged = _mergeUntilFirstEnds(
     subscribe(),
-    drainOn.map((_) => const _Drain()),
+    StreamGroup.merge<Object>([
+      drainOn.map((_) => const _Drain()),
+      dueExpiries.stream,
+    ]),
   );
 
   await for (final raw in merged) {
@@ -1448,52 +1267,30 @@ Future<void> runAirlockService({
       say('airlock service: draining (stop signal received)');
       break;
     }
+    if (raw is _ExpiryDue) {
+      final proposed = raw.proposed;
+      if (answered.contains(proposed) || taken.contains(proposed)) continue;
+      try {
+        if (await raw.write()) {
+          answered.add(proposed);
+          say('${proposed.hex}: no driver took it, answered as expired');
+        } else {
+          say('${proposed.hex}: another entry extends it, left to that');
+        }
+      } on LogbookRefused catch (e) {
+        if (e.reach != RefusalReach.tooEarly) rethrow;
+        // The logbook's clock hasn't passed validUntil yet.
+        expireAfter(_backoff(raw.attempt), raw.again);
+      }
+      continue;
+    }
     if (raw is! Subscribed) continue;
     final item = raw;
-    // Indexed by id before any kind-specific handling, so every entry —
-    // not just the kinds this service has a case for — is findable by
-    // EntryId for recordedOn. Its trajectory is the service's own stamp
-    // (is_logbook 0.5.0, is_logbook_client 0.4.0), not walked here.
-    //
-    // A loop user may write any bytes under its own kinds, including
-    // invalid UTF-8, and this runs for every entry before any
-    // kind-specific handling gets a chance to refuse one cleanly.
-    // allowMalformed would avoid the throw, but it replaces each bad byte
-    // with U+FFFD and keeps going — a body whose JSON shape survives that
-    // (an invalid byte inside an otherwise well-formed string value) would
-    // then decode successfully with silently corrupted content, not get
-    // refused the way every other malformed entry here is. An entry whose
-    // body can't be decoded is still indexed, with an empty body:
-    // trajectory/kind are the service's own stamp and this entry's own
-    // header, neither of which utf8.decode's failure says anything about,
-    // so ownership and liveness lookups (entryIndex.trajectoryOf) must
-    // still see this entry — skipping the index entirely made a malformed
-    // *proposed* entry read as "on no live trajectory" instead of
-    // reaching consider()'s own rejection, which answers the loop waiting
-    // on it. An empty body still refuses cleanly wherever a kind-specific
-    // decoder reads it back as JSON (jsonDecode('') throws), so nothing
-    // downstream can mistake it for real content.
-    if (item case Entry(
-      :final id,
-      :final trajectory,
-      :final kind,
-      :final body,
-    )) {
-      String decoded;
-      try {
-        decoded = utf8.decode(body);
-      } on FormatException {
-        final line = '${id.hex}: body is not valid UTF-8';
-        say(line);
-        await writeLogbookEntry(line);
-        decoded = '';
-      }
-      entryIndex.add(
-        id,
-        trajectory: trajectory,
-        kind: kind.toString(),
-        body: decoded,
-      );
+    // Indexed before any kind-specific handling, whatever its body holds, so
+    // a malformed proposal is still found on its trajectory and refused
+    // there, answering the loop waiting on it.
+    if (item case Entry(:final id, :final trajectory)) {
+      entryIndex.add(id, trajectory: trajectory);
     }
     switch (item) {
       case CaughtUp():
@@ -1699,12 +1496,26 @@ Future<void> runAirlockService({
         // logbook checked that name when it kept the entry.
         final proposal = EntryId.parse(parsed.proposal.hex)!; // same digest
         proposalOfChainEntry[id] = proposal;
-        if (!answered.contains(proposal)) {
-          decidedUnanswered[proposal] = (
-            decision: id,
-            answer: _answerAfterRestart(parsed.head, body),
-          );
+        if (!answered.contains(proposal) && !taken.contains(proposal)) {
+          decidedUnanswered[proposal] = _openDecision(id, parsed.head, body);
         }
+
+      case Entry(:final kind, :final id, :final previous)
+          when kind == _takeKind:
+        // The logbook keeps a take only as the first entry extending an
+        // allow, from a user of that allow's driver, so the chain says
+        // whose allow was taken. The driver answers it from here.
+        final proposal = switch (previous) {
+          null => null,
+          final previous => proposalOfChainEntry[previous],
+        };
+        if (proposal == null) {
+          say('${id.hex}: take of no decision this service read, skipping');
+          break;
+        }
+        proposalOfChainEntry[id] = proposal;
+        taken.add(proposal);
+        decidedUnanswered.remove(proposal);
 
       case Entry(:final kind, :final id, :final previous, :final body)
           when kind == _resultKind:
@@ -1734,144 +1545,6 @@ Future<void> runAirlockService({
         }
         answered.add(proposal);
         decidedUnanswered.remove(proposal);
-        pendingFileGrants.remove(proposal);
-
-      case Entry(:final kind, :final id, :final previous, :final body)
-          when kind == _fileRequestGrantedKind:
-        // A grant answers its proposal the same as a result does, so a
-        // restart between the grant and its own outcome must not decide
-        // the proposal again. It stays pending here too, so a suit
-        // whose driver never takes it — or takes it and stops before
-        // answering — still gets an outcome of its own.
-        final granted = _decodeFileRequestGranted(body);
-        if (granted == null) {
-          final line = '${id.hex}: not a file-request-granted entry';
-          say(line);
-          await writeLogbookEntry(line);
-          break;
-        }
-        // The decision it extends says which proposal it grants, not its
-        // body.
-        final grantedProposal = switch (previous) {
-          null => null,
-          final decision => proposalOfChainEntry[decision],
-        };
-        if (grantedProposal == null) {
-          say(
-            '${id.hex}: file-request-granted on no decision this service '
-            'read, skipping',
-          );
-          break;
-        }
-        if (grantedProposal != granted.proposed) {
-          final line =
-              '${id.hex}: file-request-granted names '
-              '${granted.proposed.hex} but grants ${grantedProposal.hex} by '
-              'its chain';
-          say(line);
-          await writeLogbookEntry(line);
-        }
-        proposalOfChainEntry[id] = grantedProposal;
-        answered.add(grantedProposal);
-        decidedUnanswered.remove(grantedProposal);
-        pendingFileGrants[grantedProposal] = _PendingFileGrant(
-          suit: granted.suit,
-          run: openRunOf[granted.suit],
-          grant: id,
-        );
-        // Kept after its suit's run ended: no stop is left to answer it.
-        if (!suitIsServing(granted.suit)) {
-          final answeredNow = await writeOutcomeExtending(
-            proposed: grantedProposal,
-            extending: id,
-            result: NothingRan('no file driver is serving ${granted.suit}'),
-          );
-          if (answeredNow) pendingFileGrants.remove(grantedProposal);
-        }
-
-      case Entry(:final kind, :final id, :final body)
-          when kind == _fileDriverServingKind:
-        final serving = _decodeFileDriverServing(body);
-        if (serving == null) {
-          final line = '${id.hex}: not a file-driver-serving entry';
-          say(line);
-          await writeLogbookEntry(line);
-          break;
-        }
-        // A new run with no stopped before it, as after a power loss,
-        // still ends whichever run was open: every grant it left
-        // pending gets its answer before this suit serves under the
-        // new one. The same run arriving again (a write this service
-        // itself already saw) changes nothing.
-        final current = openRunOf[serving.suit];
-        if (current != null && current != serving.run) {
-          await endServing(serving.suit);
-        }
-        openRunOf[serving.suit] = serving.run;
-
-      case Entry(:final kind, :final id, :final body)
-          when kind == _fileDriverStoppedKind:
-        final stopped = _decodeFileDriverStopped(body);
-        if (stopped == null) {
-          final line = '${id.hex}: not a file-driver-stopped entry';
-          say(line);
-          await writeLogbookEntry(line);
-          break;
-        }
-        // Only ends the run it names: a stopped for a run already
-        // superseded by a later serving is stale, and must never end
-        // the one open now.
-        if (openRunOf[stopped.suit] == stopped.run) {
-          await endServing(stopped.suit);
-        }
-
-      case Entry(:final kind, :final id, :final previous, :final body)
-          when kind == _fileRequestTakenKind:
-        // The grant it extends says which proposal it takes, not its body,
-        // so a body that can't be read is logged and the take still counts:
-        // the grant's tip has moved to it either way.
-        // A taken on no grant this service read updates nothing; nor does
-        // one whose grant is missing from pendingFileGrants, already
-        // answered.
-        final grantProposal = switch (previous) {
-          null => null,
-          final grant => proposalOfChainEntry[grant],
-        };
-        if (grantProposal == null) {
-          say('${id.hex}: file-request-taken on no grant this service read');
-          break;
-        }
-        switch (_decodeFileRequestTaken(body)) {
-          case null:
-            final line = '${id.hex}: not a file-request-taken entry';
-            say(line);
-            await writeLogbookEntry(line);
-          case final proposed when proposed != grantProposal:
-            final line =
-                '${id.hex}: file-request-taken names ${proposed.hex} but '
-                'takes ${grantProposal.hex} by its chain';
-            say(line);
-            await writeLogbookEntry(line);
-          case _:
-        }
-        proposalOfChainEntry[id] = grantProposal;
-        final grant = pendingFileGrants[grantProposal];
-        if (grant == null) break;
-        grant.taken = id;
-        // Taken after the run the grant was made under ended, even with a
-        // newer run open: no stop of that run is left to answer it.
-        final openRun = openRunOf[grant.suit];
-        if (openRun == null || openRun != grant.run) {
-          final answeredNow = await writeOutcomeExtending(
-            proposed: grantProposal,
-            extending: id,
-            result: const StoppedPartway(
-              why: 'the file driver stopped before answering',
-              done: null,
-            ),
-          );
-          if (answeredNow) pendingFileGrants.remove(grantProposal);
-        }
 
       case Entry(:final kind, :final id, recorded: final recorded)
           when kind == _callSettingsChosenKind:
@@ -1991,4 +1664,5 @@ Future<void> runAirlockService({
         break;
     }
   }
+  await dueExpiries.close();
 }

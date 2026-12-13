@@ -110,7 +110,6 @@ void main() {
       ]);
       final airlock = Airlock(
         logbook,
-        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
         sleep: (duration) async => sleeps.add(duration),
       );
 
@@ -134,8 +133,6 @@ void main() {
         ]);
         final airlock = Airlock(
           logbook,
-          entryOn: (trajectory, entry) async =>
-              Ran((kind: 'kind', body: 'body')),
           sleep: (duration) async => sleeps.add(duration),
         );
 
@@ -159,17 +156,13 @@ void main() {
         ),
         _id('small outcome'),
       ]);
-      final decision = _decided(ruling: const GrantRead(by: null));
-      final airlock = Airlock(
-        logbook,
-        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
-      );
+      final airlock = Airlock(logbook);
 
-      await airlock.writeDecision(decision);
+      await airlock.writeDecision(_decision);
       final kept = await airlock.writeResult(
-        decision,
-        const Ran('a very large file'),
-        resultAsJson: 'a very large file',
+        _decision,
+        const NothingRan('a very long reason'),
+        resultAsJson: null,
       );
 
       expect(kept, isFalse, reason: 'the result itself was not kept');
@@ -177,11 +170,7 @@ void main() {
       final instead = logbook.sent.last;
       expect(instead.previous, _id('decision'));
       final outcome = readOutcomeOfProposedAction(utf8.decode(instead.body));
-      expect(
-        Program.read.outcomeFromJson(outcome!.result),
-        isA<StoppedPartway<Object?>>(),
-        reason: 'an allow ran, so whether it did anything is unknown',
-      );
+      expect(Program.read.outcomeFromJson(outcome!.result), isA<NothingRan>());
     });
 
     test('returns false when another outcome answered first', () async {
@@ -189,10 +178,7 @@ void main() {
         _id('decision'),
         LogbookNotTip(_id('decision')),
       ]);
-      final airlock = Airlock(
-        logbook,
-        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
-      );
+      final airlock = Airlock(logbook);
       await airlock.writeDecision(_decision);
       expect(
         await airlock.writeResult(
@@ -205,137 +191,72 @@ void main() {
     });
   });
 
-  group('Airlock.writeFileGrant', () {
-    test('writes nothing more when another entry already extends the '
-        'decision', () async {
+  group('Airlock.writeExpired', () {
+    test(
+      'answers an untaken allow NothingRan, extending its decision',
+      () async {
+        final logbook = _RecordingLogbook([_id('decision'), _id('expired')]);
+        final decision = _decided(ruling: const GrantRead(by: null));
+        final airlock = Airlock(logbook);
+
+        await airlock.writeDecision(decision);
+        expect(await airlock.writeExpired(decision), isTrue);
+
+        final expired = logbook.sent.last;
+        expect(expired.kind, outcomeOfProposedActionKind);
+        expect(expired.previous, _id('decision'));
+        final outcome = readOutcomeOfProposedAction(utf8.decode(expired.body));
+        expect(outcome!.proposed, decision.proposed);
+        expect(
+          Program.read.outcomeFromJson(outcome.result),
+          isA<NothingRan>().having((n) => n.why, 'why', allowExpired.why),
+        );
+      },
+    );
+
+    test('returns false when a take already extends the decision', () async {
       final logbook = _ScriptedLogbook([
         _id('decision'),
         LogbookNotTip(_id('decision')),
       ]);
       final decision = _decided(ruling: const GrantRead(by: null));
-      final airlock = Airlock(
-        logbook,
-        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
-      );
+      final airlock = Airlock(logbook);
+
       await airlock.writeDecision(decision);
-      await airlock.writeFileGrant(
-        decision,
-        Suit.parse('suit-1')!,
-        ReadFileRequest(RelativePath.parse('notes.txt')!),
-      );
+      expect(await airlock.writeExpired(decision), isFalse);
       expect(logbook.calls, 2);
     });
 
-    test('a grant too large to keep is answered by an outcome saying nothing '
-        'ran, extending the same decision', () async {
+    test('rethrows not-yet as too early, and writes the same expiry when '
+        'called again', () async {
       final logbook = _RecordingLogbook([
         _id('decision'),
-        const LogbookRefused(
-          RefusedWithoutDetail(RefusalWithoutDetail.tooLarge),
+        const LogbookRefused(RefusedWithoutDetail(RefusalWithoutDetail.notYet)),
+        _id('expired'),
+      ]);
+      final decision = _decided(ruling: const GrantRead(by: null));
+      final airlock = Airlock(logbook);
+
+      await airlock.writeDecision(decision);
+      await expectLater(
+        airlock.writeExpired(decision),
+        throwsA(
+          isA<LogbookRefused>().having(
+            (e) => e.reach,
+            'reach',
+            RefusalReach.tooEarly,
+          ),
         ),
-        _id('small outcome'),
-      ]);
-      final decision = _decided(ruling: const GrantRead(by: null));
-      final airlock = Airlock(
-        logbook,
-        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
       );
-
-      await airlock.writeDecision(decision);
-      await airlock.writeFileGrant(
-        decision,
-        Suit.parse('suit-1')!,
-        switch (decision.decision) {
-          AllowedRead(:final path) => ReadFileRequest(path),
-          final other => fail('not an allowed read: $other'),
-        },
-      );
-
-      expect(logbook.sent, hasLength(3));
-      final instead = logbook.sent.last;
-      expect(instead.kind, outcomeOfProposedActionKind);
-      expect(instead.previous, _id('decision'));
-      final outcome = readOutcomeOfProposedAction(utf8.decode(instead.body));
-      expect(Program.read.outcomeFromJson(outcome!.result), isA<NothingRan>());
-    });
-
-    test('a grant whose write failed is sent again until it lands', () async {
-      final sleeps = <Duration>[];
-      final logbook = _RecordingLogbook([
-        _id('decision'),
-        const LogbookFailed('socket unreachable'),
-        _id('grant'),
-      ]);
-      final decision = _decided(ruling: const GrantRead(by: null));
-      final airlock = Airlock(
-        logbook,
-        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
-        sleep: (duration) async => sleeps.add(duration),
-      );
-
-      await airlock.writeDecision(decision);
-      await airlock.writeFileGrant(
-        decision,
-        Suit.parse('suit-1')!,
-        switch (decision.decision) {
-          AllowedRead(:final path) => ReadFileRequest(path),
-          final other => fail('not an allowed read: $other'),
-        },
-      );
-
-      expect(sleeps, hasLength(1));
-      expect(logbook.sent, hasLength(3));
-      expect(logbook.sent.last.kind, fileRequestGrantedKind);
-      expect(logbook.sent.last.previous, _id('decision'));
-    });
-
-    test('a grant whose allow expires during a retry\'s backoff is answered '
-        'NothingRan instead of sent again', () async {
-      final sleeps = <Duration>[];
-      final logbook = _RecordingLogbook([
-        _id('decision'),
-        const LogbookFailed('socket unreachable'),
-        _id('small outcome'),
-      ]);
-      final decision = _decided(ruling: const GrantRead(by: null));
-      // Before the allow's validUntil, which _decided puts in 2100, until
-      // the backoff passes it.
-      var clock = DateTime.utc(2099);
-      final airlock = Airlock(
-        logbook,
-        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
-        sleep: (duration) async {
-          sleeps.add(duration);
-          clock = DateTime.utc(2101);
-        },
-        now: () => clock,
-      );
-
-      await airlock.writeDecision(decision);
-      await airlock.writeFileGrant(
-        decision,
-        Suit.parse('suit-1')!,
-        switch (decision.decision) {
-          AllowedRead(:final path) => ReadFileRequest(path),
-          final other => fail('not an allowed read: $other'),
-        },
-      );
-
-      expect(sleeps, hasLength(1));
-      expect(logbook.sent, hasLength(3));
-      final instead = logbook.sent.last;
-      expect(instead.kind, outcomeOfProposedActionKind);
-      expect(instead.previous, _id('decision'));
-      final outcome = readOutcomeOfProposedAction(utf8.decode(instead.body));
-      expect(Program.read.outcomeFromJson(outcome!.result), isA<NothingRan>());
+      expect(await airlock.writeExpired(decision), isTrue);
+      expect(logbook.sent[2].previous, _id('decision'));
+      expect(logbook.sent[2].body, logbook.sent[1].body);
     });
   });
 
   group('Airlock.writeDecision, refused', () {
-    Airlock airlockAnswering(Object answer) => Airlock(
-      _ScriptedLogbook([answer]),
-      entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
-    );
+    Airlock airlockAnswering(Object answer) =>
+        Airlock(_ScriptedLogbook([answer]));
 
     for (final (refusal, notKept) in [
       (RefusedDecidedAgain(_id('proposal')), DecisionNotKept.decidedElsewhere),
@@ -384,7 +305,6 @@ void main() {
       ]);
       await Airlock(
         logbook,
-        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
         sleep: (duration) async => sleeps.add(duration),
       ).writeOutcomeExtending(
         proposed: EntryId.parse(_id('proposal').hex)!,
@@ -397,13 +317,8 @@ void main() {
 
     test('returns false at once when another outcome landed first', () async {
       final logbook = _ScriptedLogbook([LogbookNotTip(_id('decision'))]);
-      final answered =
-          await Airlock(
-            logbook,
-            entryOn: (trajectory, entry) async =>
-                Ran((kind: 'kind', body: 'body')),
-            sleep: (duration) async {},
-          ).writeOutcomeExtending(
+      final answered = await Airlock(logbook, sleep: (duration) async {})
+          .writeOutcomeExtending(
             proposed: EntryId.parse(_id('proposal').hex)!,
             extending: _id('decision'),
             result: const NothingRan('test'),
@@ -422,12 +337,7 @@ void main() {
           ),
         ]);
         await expectLater(
-          Airlock(
-            logbook,
-            entryOn: (trajectory, entry) async =>
-                Ran((kind: 'kind', body: 'body')),
-            sleep: (duration) async {},
-          ).writeOutcomeExtending(
+          Airlock(logbook, sleep: (duration) async {}).writeOutcomeExtending(
             proposed: EntryId.parse(_id('proposal').hex)!,
             extending: _id('decision'),
             result: const NothingRan('test'),
@@ -453,11 +363,7 @@ void main() {
           final ProposalToDecide proposal => proposal,
           NotAProposalToDecide(:final why) => throw StateError(why),
         };
-        await Airlock(
-          logbook,
-          entryOn: (trajectory, entry) async =>
-              Ran((kind: 'kind', body: 'body')),
-        ).writeRefusal(proposal.refusedAsDecidingFailed());
+        await Airlock(logbook).writeRefusal(proposal.refusedAsDecidingFailed());
         expect(logbook.calls, 1);
       },
     );
@@ -476,7 +382,6 @@ void main() {
       };
       await Airlock(
         logbook,
-        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
         sleep: (duration) async => sleeps.add(duration),
       ).writeRefusal(proposal.refusedAsDecidingFailed());
 
@@ -530,7 +435,6 @@ void main() {
       ]);
       final airlock = Airlock(
         logbook,
-        entryOn: (trajectory, entry) async => Ran((kind: 'kind', body: 'body')),
         sleep: (duration) async => sleeps.add(duration),
       );
 
@@ -546,7 +450,7 @@ void main() {
   group('a stop requested while a write waits to retry', () {
     final allowedRead = _decided(ruling: const GrantRead(by: null));
     // Each retry loop the Airlock has: the decision's, the outcome's, and
-    // the file grant's. [answered] is how many sends succeed first.
+    // an untaken allow's expiry. [answered] is how many sends succeed first.
     final writes =
         <
           ({
@@ -573,19 +477,11 @@ void main() {
             },
           ),
           (
-            name: 'writeFileGrant',
+            name: 'writeExpired',
             answered: 1,
             write: (airlock) async {
               await airlock.writeDecision(allowedRead);
-              await airlock.writeFileGrant(
-                allowedRead,
-                Suit.parse('suit-1')!,
-                switch (allowedRead.decision) {
-                  AllowedRead(:final path) => ReadFileRequest(path),
-                  final other => fail('not an allowed read: $other'),
-                },
-              );
-              return null;
+              return airlock.writeExpired(allowedRead);
             },
           ),
         ];
@@ -599,8 +495,6 @@ void main() {
           final stop = Completer<void>();
           final airlock = Airlock(
             logbook,
-            entryOn: (trajectory, entry) async =>
-                Ran((kind: 'kind', body: 'body')),
             // A backoff that never ends: only the stop can end the wait.
             sleep: (duration) {
               if (!asleep.isCompleted) asleep.complete();
@@ -626,8 +520,6 @@ void main() {
         final stop = Completer<void>()..complete();
         final airlock = Airlock(
           logbook,
-          entryOn: (trajectory, entry) async =>
-              Ran((kind: 'kind', body: 'body')),
           // Throws rather than returning, so a write that waits anyway
           // fails here instead of retrying forever.
           sleep: (duration) => throw StateError('waited after the stop'),

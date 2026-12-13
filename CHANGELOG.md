@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.13.0
+
+Breaking. The airlock carries out nothing: every allow is a decision on
+the logbook for its driver to take. Moves to is_airlock_api ^0.39.0,
+is_logbook_client ^0.12.0, is_logbook_format ^0.5.2 and checked_json
+^0.6.0, the r2 pins, and runs against is_logbook 0.12.
+
+- A deny is answered `NothingRan` at once. An allow is left on its
+  decision for its driver's `take`; one no driver takes is answered
+  `allowExpired`, a `NothingRan`, once its `validUntil` has passed. The
+  expiry is written strictly after `validUntil`, the first moment the
+  logbook keeps it, and written again after a backoff while the logbook
+  answers `not-yet`. A take landing first leaves it to the driver.
+- A restart arms the expiry again for every allow it reads back with
+  nothing extending it, from that allow's own `validUntil`, and leaves a
+  taken allow to its driver. It no longer answers an allow
+  `StoppedPartway`.
+- Reads `take`, and no longer reads `model-request`, `model-request-piece`,
+  `file-request-granted`, `file-driver-serving`, `file-driver-stopped` or
+  `file-request-taken`. Never writes `file-request-granted`.
+- Gone: `Drivers` and `runAirlockService`'s `driversFor`, `Airlock`'s
+  `entryOn` and `writeFileGrant`, `fileRequestGrantedKind`,
+  `fileRequestGrantedToJson`, `Underway`, and `EntryIndex`'s stored
+  bodies and `entryOn`. `Trajectory` takes only its id, writer and suit.
+  New: `DecidesActionsAndWritesToTheLogbook.writeExpired`, `allowExpired`,
+  and `runAirlockService`'s `sleep`.
+- A model call's request is checked to be on its trajectory by the model
+  driver that runs it, no longer by the airlock.
+- `TrajectoryMakeup` is read with `ProposalCheck.none`: each proposal a
+  given tool makes is decided by the rules when it arrives.
+- Every web grant keeps the whole body its request asks for.
+- Places is_logbook_format 0.5.2's `take-body`, `take-user-not-sender`
+  and `driver-version-expected-body` with `expired`, as refusals of
+  writes the airlock never sends.
+
 ## 0.12.1
 
 - A stop signal ends the service during a logbook outage. A write waiting

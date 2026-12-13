@@ -6,7 +6,6 @@ import 'package:checked_json/checked_json.dart' show JsonObject;
 import 'package:is_airlock/is_airlock.dart';
 import 'package:is_content_id/is_content_id.dart' show ObjectId;
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart';
-import 'package:is_logbook/is_logbook.dart' show Intact;
 import 'package:is_logbook_client/is_logbook_client.dart'
     show AlreadyRecorded, LogbookWriter, WriteRefused, WriteResult, Written;
 import 'package:is_logbook_format/is_logbook_format.dart' show Kind;
@@ -211,24 +210,6 @@ Future<AirlockDecisionOnAction> _decide(
   };
 }
 
-SuccessfulResponse _successful(int code, {String? created}) =>
-    switch (ResponseStatus.parse(code)) {
-      final SuccessfulStatus status => SuccessfulResponse(
-        status,
-        created: created == null ? null : CreatedId.parse(created),
-      ),
-      _ => throw ArgumentError.value(code, 'code', 'not a 2xx'),
-    };
-
-UnsuccessfulResponse _unsuccessful(int code, {String? refusedBecause}) =>
-    switch (ResponseStatus.parse(code)) {
-      final UnsuccessfulStatus status => UnsuccessfulResponse(
-        status,
-        refusedBecause: refusedBecause,
-      ),
-      _ => throw ArgumentError.value(code, 'code', 'not unsuccessful'),
-    };
-
 Outcome<ServerAssignedMessageId> _postedId(WebResponse response) =>
     switch (response) {
       SuccessfulResponse(created: final id?) => Ran(
@@ -236,19 +217,6 @@ Outcome<ServerAssignedMessageId> _postedId(WebResponse response) =>
       ),
       _ => const NothingRan('no id in the response'),
     };
-
-/// A [CarriesOutWebRequests] that hands every [GrantedRequest] to [onSend]
-/// and sends back whatever it returns.
-final class _FakeWebDriver implements CarriesOutWebRequests {
-  _FakeWebDriver(this.onSend);
-
-  final Outcome<WebResponse> Function(GrantedRequest request) onSend;
-
-  @override
-  Future<Outcome<WebResponse>> carryOutWebRequest(
-    GrantedRequest request,
-  ) async => onSend(request);
-}
 
 /// A [WritesReplyRequests] that draws exactly one POST to [to]'s
 /// address for [content]'s text, and reads the id a fake response names.
@@ -371,7 +339,6 @@ void main() {
         ActionProposedByAgentLoop.kind,
         AirlockDecisionOnAction.kind,
         outcomeOfProposedActionKind,
-        fileRequestGrantedKind,
       ],
       // The logbook checks the assigned users are real: this process's own
       // uid stands in for the loop user, so it may write on the trajectory.
@@ -388,144 +355,54 @@ void main() {
     await harness.stop();
   });
 
-  Airlock airlock() => Airlock(
-    LogbookClient(harness.socketPath),
-    entryOn: (trajectory, entry) async =>
-        const NothingRan('no entries in these tests'),
-  );
+  Airlock airlock() => Airlock(LogbookClient(harness.socketPath));
 
-  /// A trajectory on [a], with one [_FakeWebDriver] sending back [onSend].
-  /// No file driver: an allowed `Reads`/`Writes` takes the grant path
-  /// whenever [suitIsServing] says so (every suit, by default), so `files`
-  /// is never reached regardless of what it holds.
-  Trajectory path(
-    Airlock a, {
-    Outcome<WebResponse> Function(GrantedRequest request)? onSend,
-    WritesReplyRequests<RepliesUnderWebAddress>? webAddressReplies,
-    PinnedBodyReplyWriters? pinnedBodyReplies,
-  }) => Trajectory(
-    id: on.trajectory,
-    drivers: (
-      files: null,
-      programs: null,
-      web: _FakeWebDriver(
-        onSend ?? (request) => const NothingRan('no onSend given'),
-      ),
-      model: null,
+  Trajectory path(Airlock a) =>
+      Trajectory(id: on.trajectory, airlock: a, suit: _suit);
+
+  /// The kinds of the entries after the first [skip], in logbook order.
+  List<String> kindsAfter(int skip) => [
+    for (final entry in _entries(harness.journalDir).skip(skip))
+      utf8.decode(entry, allowMalformed: true).split('\n').first,
+  ];
+
+  for (final (program, proposal) in [
+    (
+      'a program start',
+      {
+        'program': 'start',
+        'executable': 'dart',
+        'place': [0, 0, 1],
+        'input': {'args': <String>[]},
+      },
     ),
-    airlock: a,
-    suit: _suit,
-    suitIsServing: (_) => true,
-    webAddressReplies: webAddressReplies,
-    pinnedBodyReplies: pinnedBodyReplies,
-  );
-
-  /// A [ProposesActions] for one action at [place] on [trajectory], decided
-  /// under [rulings] and carried out through the trajectory's own
-  /// `consider`.
-  ProposesActions at(
-    Trajectory trajectory,
-    int place, {
-    _Rulings rulings = const _Rulings(),
-    ReplyEndpointWithWriter? reply,
-  }) => _DirectLink(on, trajectory, place, rulings, reply);
-
-  test('a run writes one decision and one result entry', () async {
-    final a = airlock();
-    // Not a read or write: an allowed one takes the file grant path, which
-    // writes no result of its own.
-    final run = Executable(ProgramName.parse('dart')!)
-        .run<Outcome<ExecResult>>(const Args([]), then: Done.new);
-
-    // Reads the same Logbook the harness's service has open — a second
-    // Logbook.open on this directory, in this process, is refused.
-    int intactCount() => switch (harness.logbook.check()) {
-      Intact(:final count) => count,
-      final other => fail('logbook not intact: $other'),
-    };
-    final before = intactCount();
-
-    await run.next(at(path(a), 1));
-
-    // The proposal, its decision and its result, in that order.
-    expect(intactCount() - before, 3);
-    final kinds = [
-      for (final entry in _entries(harness.journalDir))
-        utf8.decode(entry, allowMalformed: true).split('\n').first,
-    ];
-    expect(kinds.sublist(kinds.length - 3), [
-      ActionProposedByAgentLoop.kind,
-      AirlockDecisionOnAction.kind,
-      outcomeOfProposedActionKind,
-    ]);
-  });
-
-  test('an allowed Reads writes a file-request-granted entry extending the '
-      "decision's chain, not a result", () async {
-    final trajectory = path(airlock());
-    final decided = await _decide(
-      on,
-      jsonEncode({
+    (
+      'a file read',
+      {
         'program': 'read',
-        'place': [0, 0, 2],
+        'place': [0, 0, 1],
         'input': 'a.txt',
-      }),
-    );
-    await trajectory.consider(decided);
+      },
+    ),
+  ]) {
+    test('an allowed $program writes its decision and nothing after it: the '
+        'driver that takes it answers it', () async {
+      final trajectory = path(airlock());
+      final results = <Object>[];
+      trajectory.results.listen(results.add);
+      final before = _entries(harness.journalDir).length;
 
-    final rawEntries = _entries(harness.journalDir);
-    final lines = rawEntries.map(utf8.decode).toList();
-    final named = lines.where(
-      (l) => l.contains('"proposed":"${decided.proposed.hex}"'),
-    );
-    // The grant is the only entry naming this proposal: no
-    // outcome-of-proposed-action follows it from this service.
-    expect(named, hasLength(1));
-    final grantLine = named.single;
-    expect(grantLine, startsWith('$fileRequestGrantedKind\n'));
-    final body = JsonObject.decode(grantLine.substring(grantLine.indexOf('{')));
-    expect(body.string('proposed'), decided.proposed.hex);
-    expect(body.object('request').string('kind'), 'read');
-    expect(body.object('request').string('path'), 'a.txt');
-    // The grant's own `previous` line names the decision it extends,
-    // not some other tip: reading only the body (as above) can't catch
-    // a grant chained to the wrong entry.
-    final decisionIndex = lines.indexWhere(
-      (l) => l.startsWith('${AirlockDecisionOnAction.kind}\n'),
-    );
-    final decisionHash = ObjectId.of(rawEntries[decisionIndex]);
-    expect(grantLine.split('\n')[1], decisionHash.hex);
-  });
+      final decided = await _decide(on, jsonEncode(proposal));
+      expect(await trajectory.consider(decided), isNull);
 
-  test("a Writes grant names the written file's path and text, same shape "
-      'file_driver already reads', () async {
-    final trajectory = path(airlock());
-    final decided = await _decide(
-      on,
-      jsonEncode({
-        'program': 'write',
-        'place': [0, 0, 3],
-        'input': {'path': 'notes/b.txt', 'text': 'hello'},
-      }),
-    );
-    await trajectory.consider(decided);
-
-    final rawEntries = _entries(harness.journalDir);
-    final lines = rawEntries.map(utf8.decode).toList();
-    final grantLine = lines.firstWhere(
-      (l) => l.contains('"proposed":"${decided.proposed.hex}"'),
-    );
-    expect(grantLine, startsWith('$fileRequestGrantedKind\n'));
-    final body = JsonObject.decode(grantLine.substring(grantLine.indexOf('{')));
-    expect(body.object('request').string('kind'), 'write');
-    expect(body.object('request').object('file').string('path'), 'notes/b.txt');
-    expect(body.object('request').object('file').string('text'), 'hello');
-    final decisionIndex = lines.indexWhere(
-      (l) => l.startsWith('${AirlockDecisionOnAction.kind}\n'),
-    );
-    final decisionHash = ObjectId.of(rawEntries[decisionIndex]);
-    expect(grantLine.split('\n')[1], decisionHash.hex);
-  });
+      expect(kindsAfter(before), [
+        ActionProposedByAgentLoop.kind,
+        AirlockDecisionOnAction.kind,
+      ]);
+      expect(decided.decision, isA<Allow<Object>>());
+      expect(results, isEmpty);
+    });
+  }
 
   test('a denied Reads writes an outcome-of-proposed-action entry, so the loop '
       'waiting on it is answered', () async {
@@ -566,18 +443,21 @@ void main() {
   test('a decision entry for a FetchesFromWeb reach names its origin and '
       'sign-in, allowed or denied, each on a chain of its own', () async {
     final origin = Origin.parse('https://smba.trafficmanager.net')!;
-    final a = airlock();
+    final trajectory = path(airlock());
 
-    Action<Object?> send(SignIn? signIn) =>
-        Program.fetch.run<Outcome<WebResponse>>(
-          WebFetch(origin, keep: BodyToKeep.none, signIn: signIn),
-          then: Done.new,
-        );
+    String fetch(int place, SignIn? signIn) => Program.fetch.proposal(
+      WebFetch(origin, keep: BodyToKeep.none, signIn: signIn),
+      at: ProposedForTheModelCall.at(place),
+    );
 
-    await send(_signIn)
-        .next(at(path(a, onSend: (r) => Ran(_successful(201))), 1));
-    await send(null)
-        .next(at(path(a), 2, rulings: _Rulings.refusing('no sign-in')));
+    await trajectory.consider(await _decide(on, fetch(1, _signIn)));
+    await trajectory.consider(
+      await _decide(
+        on,
+        fetch(2, null),
+        rulings: _Rulings.refusing('no sign-in'),
+      ),
+    );
 
     final decisions = _decisions(harness.journalDir);
     expect(decisions, hasLength(2));
@@ -605,110 +485,6 @@ void main() {
     expect(decisionLines, everyElement(contains('\n-\n')));
   });
 
-  test('an outcome for a FetchesFromWeb carries the created id, when there is '
-      'one, and the refusal, when there is one', () async {
-    final origin = Origin.parse('https://smba.trafficmanager.net')!;
-    final a = airlock();
-
-    Action<Object?> send() => Program.fetch.run<Outcome<WebResponse>>(
-      WebFetch(origin, keep: BodyToKeep.none, signIn: _signIn),
-      then: Done.new,
-    );
-
-    await send().next(
-      at(path(a, onSend: (r) => Ran(_successful(201, created: 'abc-123'))), 1),
-    );
-    await send().next(at(path(a, onSend: (r) => Ran(_successful(201))), 2));
-    await send().next(
-      at(
-        path(
-          a,
-          onSend: (r) => Ran(_unsuccessful(400, refusedBecause: 'error.code')),
-        ),
-        3,
-      ),
-    );
-
-    final responses = _entries(harness.journalDir)
-        .map(utf8.decode)
-        .where((l) => l.startsWith('$outcomeOfProposedActionKind\n'))
-        .map((l) => JsonObject.decode(l.substring(l.indexOf('{'))))
-        .map((body) => body.object('result').object('output'))
-        .toList();
-    expect(
-      responses,
-      contains(
-        predicate<JsonObject>(
-          (r) => r.integer('status') == 201 && r.string('created') == 'abc-123',
-        ),
-      ),
-    );
-    expect(
-      responses,
-      contains(
-        predicate<JsonObject>(
-          (r) =>
-              r.integer('status') == 201 && r.stringOrNull('created') == null,
-        ),
-      ),
-    );
-    expect(
-      responses,
-      contains(
-        predicate<JsonObject>(
-          (r) =>
-              r.integer('status') == 400 &&
-              r.string('refusedBecause') == 'error.code',
-        ),
-      ),
-    );
-  });
-
-  test('an outcome for a FetchesFromWeb carries the sites it was redirected '
-      'to and its kept body', () async {
-    final origin = Origin.parse('https://smba.trafficmanager.net')!;
-    final movedTo = Origin.parse('https://moved.example')!;
-    final a = airlock();
-    final ok = switch (ResponseStatus.parse(200)) {
-      final SuccessfulStatus status => status,
-      _ => throw StateError('200 is a 2xx'),
-    };
-
-    await Program.fetch
-        .run<Outcome<WebResponse>>(
-          WebFetch(origin, keep: BodyToKeep.text, signIn: _signIn),
-          then: Done.new,
-        )
-        .next(
-          at(
-            path(
-              a,
-              onSend: (r) => Ran(
-                SuccessfulResponse(
-                  ok,
-                  body: const TextBody('hello'),
-                  redirects: [movedTo],
-                ),
-              ),
-            ),
-            1,
-          ),
-        );
-
-    final lines = _entries(harness.journalDir).map(utf8.decode).toList();
-    final resultLine = lines.firstWhere(
-      (l) => l.startsWith('$outcomeOfProposedActionKind\n'),
-    );
-    final body = JsonObject.decode(
-      resultLine.substring(resultLine.indexOf('{')),
-    );
-    final output = body.object('result').object('output');
-    expect(output.strings('redirects'), ['https://moved.example']);
-    final responseBody = output.object('body');
-    expect(responseBody.string('kind'), 'text');
-    expect(responseBody.string('text'), 'hello');
-  });
-
   test('a result answering a proposed action is outcomeOfProposedAction, '
       'not a human line', () async {
     final trajectory = path(airlock());
@@ -720,6 +496,7 @@ void main() {
         'place': [0, 0, 1],
         'input': {'args': <String>[]},
       }),
+      rulings: _Rulings.refusing('not this program'),
     );
     await trajectory.consider(decided);
 
@@ -767,122 +544,68 @@ void main() {
     expect(Program.read.outcomeFromJson(read.result), isA<NothingRan>());
   });
 
-  test('an allowed reply to an endpoint under a web address posts through '
-      "the trajectory's writer for it, as the granted sign-in", () async {
-    final endpoint = RepliesUnderWebAddress(
-      AddressPrefix.of(
-        Origin.parse('https://smba.trafficmanager.net')!,
-        PathPrefix.parse('/v3/conversations/c/activities/')!,
-      ),
-    );
-    const writer = _FakeWebAddressReplies();
-    final trajectory = path(
-      airlock(),
-      webAddressReplies: writer,
-      onSend: (request) {
-        expect(request.proposed.signIn, _signIn);
-        return Ran(_successful(200, created: 'msg-1'));
-      },
-    );
+  /// The requests the one allowed reply in the logbook grants the web
+  /// driver, as its decision entry holds them.
+  List<GrantedRequest> grantedReplyRequests() =>
+      switch (_decisions(harness.journalDir).single.decision) {
+        AllowedReply(granted: GrantedReplyUnderWebAddress(:final requests)) ||
+        AllowedReply(
+          granted: GrantedReplyWithPinnedBody(:final requests),
+        ) => requests,
+        final other => fail('not an allowed reply with requests: $other'),
+      };
 
-    final run = Program.replyToOwnConversation
-        .run<Outcome<List<PostedMessage>>>(
-          ReplyContent(text: ReplyText.parse('hi')!),
-          then: Done.new,
-        );
-    final sent = await run.next(
-      at(trajectory, 1, reply: UnderWebAddressWithWriter(endpoint, writer)),
-    );
-    expect(
-      sent,
-      isA<Done<Outcome<List<PostedMessage>>>>().having(
-        (d) => d.value,
-        'value',
-        isA<Ran<List<PostedMessage>>>().having((r) => r.output, 'output', [
-          PostedUnderWebAddress.answering(
-            endpoint,
-            ServerAssignedMessageId.parse('msg-1')!,
-          ),
-        ]),
-      ),
-    );
-  });
+  String replyHi() => Program.replyToOwnConversation.proposal(
+    ReplyContent(text: ReplyText.parse('hi')!),
+    at: ProposedForTheModelCall.at(1),
+  );
 
-  test('an allowed reply with no writer on this trajectory for its endpoint '
-      'runs nothing, as this machine cannot run it', () async {
-    final endpoint = _slackChannel('C1234567');
-    // Decided with a writer, as the service's own writers would draw it,
-    // but the trajectory carrying it out has none for this endpoint.
-    final trajectory = path(airlock());
-
-    final run = Program.replyToOwnConversation
-        .run<Outcome<List<PostedMessage>>>(
-          ReplyContent(text: ReplyText.parse('hi')!),
-          then: Done.new,
-        );
-    final sent = await run.next(
-      at(
-        trajectory,
-        1,
-        reply: PinnedBodyWithWriter(
+  test(
+    "an allowed reply to an endpoint under a web address grants the web "
+    "driver the trajectory writer's request, as the granted sign-in",
+    () async {
+      final endpoint = RepliesUnderWebAddress(
+        AddressPrefix.of(
+          Origin.parse('https://smba.trafficmanager.net')!,
+          PathPrefix.parse('/v3/conversations/c/activities/')!,
+        ),
+      );
+      final decided = await _decide(
+        on,
+        replyHi(),
+        reply: UnderWebAddressWithWriter(
           endpoint,
-          _FakePinnedBodyReplies({_slackPostMessage}),
+          const _FakeWebAddressReplies(),
         ),
-      ),
-    );
-    expect(
-      sent,
-      isA<Done<Outcome<List<PostedMessage>>>>().having(
-        (d) => d.value,
-        'value',
-        isA<NothingRan>().having(
-          (n) => n.why,
-          'why',
-          contains('this machine cannot run'),
-        ),
-      ),
-    );
-  });
+      );
+      await path(airlock()).consider(decided);
 
-  test('an allowed reply to a pinned-body endpoint sends exactly its pins '
+      final request = grantedReplyRequests().single.proposed;
+      expect(request.signIn, _signIn);
+      expect(request.origin, endpoint.prefix.origin);
+      expect(request.body!.text, 'hi');
+    },
+  );
+
+  test('an allowed reply to a pinned-body endpoint grants exactly its pins '
       "and the writer's text, as the granted sign-in", () async {
     final endpoint = _slackChannel('C1234567');
-    final writer = _FakePinnedBodyReplies({_slackPostMessage});
-    final sentBodies = <Object?>[];
-    final trajectory = path(
-      airlock(),
-      pinnedBodyReplies: PinnedBodyReplyWriters.of([writer]),
-      onSend: (request) {
-        expect(request.proposed.signIn, _signIn);
-        sentBodies.add(jsonDecode(request.proposed.body!.text));
-        return Ran(_successful(200, created: 'msg-2'));
-      },
-    );
-
-    final run = Program.replyToOwnConversation
-        .run<Outcome<List<PostedMessage>>>(
-          ReplyContent(text: ReplyText.parse('hi')!),
-          then: Done.new,
-        );
-    final sent = await run.next(
-      at(trajectory, 1, reply: PinnedBodyWithWriter(endpoint, writer)),
-    );
-    expect(sentBodies, [
-      {'channel': 'C1234567', 'text': 'hi'},
-    ]);
-    expect(
-      sent,
-      isA<Done<Outcome<List<PostedMessage>>>>().having(
-        (d) => d.value,
-        'value',
-        isA<Ran<List<PostedMessage>>>().having((r) => r.output, 'output', [
-          PostedWithPinnedBodyFields.answering(
-            endpoint,
-            ServerAssignedMessageId.parse('msg-2')!,
-          ),
-        ]),
+    final decided = await _decide(
+      on,
+      replyHi(),
+      reply: PinnedBodyWithWriter(
+        endpoint,
+        _FakePinnedBodyReplies({_slackPostMessage}),
       ),
     );
+    await path(airlock()).consider(decided);
+
+    final request = grantedReplyRequests().single.proposed;
+    expect(request.signIn, _signIn);
+    expect(jsonDecode(request.body!.text), {
+      'channel': 'C1234567',
+      'text': 'hi',
+    });
   });
 
   test('PinnedBodyReplyWriters.of refuses two writers that claim one address, '
@@ -919,46 +642,4 @@ void main() {
     expect(writers!.writerFor(at('/v20.0/messages', 'to')), whatsApp);
     expect(writers.writerFor(at('/v20.0/me/messages', 'recipient')), messenger);
   });
-}
-
-/// Proposes one action straight through a real [Trajectory]'s own
-/// `consider`: builds the program's own proposal body, decides it under
-/// [rulings] exactly as `runAirlockService` would, and reads the outcome
-/// [Trajectory.results] publishes for it. Good for one action: one link is
-/// built per call to `at`.
-final class _DirectLink implements ProposesActions {
-  const _DirectLink(
-    this.on,
-    this.trajectory,
-    this.place,
-    this.rulings,
-    this.reply,
-  );
-
-  final _OnLogbook on;
-  final Trajectory trajectory;
-  final int place;
-  final _Rulings rulings;
-  final ReplyEndpointWithWriter? reply;
-
-  @override
-  Future<Outcome<O>> propose<I, O extends Object>(
-    Program<I, O> program,
-    I input,
-  ) async {
-    final decided = await _decide(
-      on,
-      program.proposal(input, at: ProposedForTheModelCall.at(place)),
-      rulings: rulings,
-      reply: reply,
-    );
-    final result = trajectory.results.firstWhere(
-      (r) => r.decision.proposed == decided.proposed,
-    );
-    await trajectory.consider(decided);
-    // cast-ok: the stream type-erases to Outcome<Object>, but this entry
-    // is the one `consider` just wrote for `program`, so its outcome is
-    // always an Outcome<O>.
-    return (await result).result as Outcome<O>;
-  }
 }

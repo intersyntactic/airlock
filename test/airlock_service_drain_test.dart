@@ -264,18 +264,13 @@ void main() {
       'disturbing one already answered', () async {
     final drain = StreamController<void>();
     final entryIndex = EntryIndex();
-    final airlock = Airlock(
-      LogbookClient(harness.socketPath),
-      entryOn: entryIndex.entryOn,
-    );
+    final airlock = Airlock(LogbookClient(harness.socketPath));
 
     final serviceDone = runAirlockService(
       subscribe: () => LogbookReader(
         harness.readSocketPath!,
       ).subscribe(kinds: kindsTheAirlockReads),
       airlock: airlock,
-      driversFor: (_) =>
-          const (files: null, programs: null, web: null, model: null),
       proposalsEnabled: true,
       entryIndex: entryIndex,
       writeRefusal: airlock.writeRefusal,
@@ -335,7 +330,6 @@ void main() {
     final stop = Completer<void>();
     final airlock = Airlock(
       _OutcomesFail(LogbookClient(harness.socketPath)),
-      entryOn: entryIndex.entryOn,
       // A backoff that never ends: only the stop can end the wait.
       sleep: (_) {
         if (!retrying.isCompleted) retrying.complete();
@@ -349,8 +343,6 @@ void main() {
           LogbookReader(harness.readSocketPath!)
               .subscribe(kinds: kindsTheAirlockReads),
       airlock: airlock,
-      driversFor: (_) =>
-          const (files: null, programs: null, web: null, model: null),
       proposalsEnabled: true,
       entryIndex: entryIndex,
       writeRefusal: airlock.writeRefusal,
@@ -391,10 +383,7 @@ void main() {
       'while drainOn\'s default is still open, leaving the service reading '
       'nothing forever instead of exiting for systemd to restart)', () async {
     final entryIndex = EntryIndex();
-    final airlock = Airlock(
-      LogbookClient(harness.socketPath),
-      entryOn: entryIndex.entryOn,
-    );
+    final airlock = Airlock(LogbookClient(harness.socketPath));
     // Never fires: proves the service doesn't need a drain signal to
     // notice its subscription has ended.
     final neverDrains = StreamController<void>();
@@ -403,8 +392,6 @@ void main() {
     final serviceDone = runAirlockService(
       subscribe: () => Stream<Subscribed>.empty(),
       airlock: airlock,
-      driversFor: (_) =>
-          const (files: null, programs: null, web: null, model: null),
       proposalsEnabled: true,
       entryIndex: entryIndex,
       writeRefusal: airlock.writeRefusal,

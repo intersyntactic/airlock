@@ -19,10 +19,10 @@ import 'package:is_logbook_format/is_logbook_format.dart'
     show
         DecisionBody,
         DenyHead,
-        DriverName,
         Kind,
         RefusalWithoutDetail,
-        RefusedWithoutDetail;
+        RefusedWithoutDetail,
+        WriteRefusal;
 import 'package:is_shapes/is_shapes.dart'
     show ActorId, EntryId, PersonName, RuleName, TrajectoryId;
 import 'package:is_unix_socket_user_check/is_unix_socket_user_check.dart'
@@ -342,31 +342,6 @@ Future<({EntryId proposed, JsonValue result})?> _awaitAnswer(
   return null;
 }
 
-/// Writes a `file-driver-serving` entry naming [suit] and [run]
-/// (systemd's own `$INVOCATION_ID`, opaque here — a distinct one per
-/// call unless given, so two calls are never byte-identical and
-/// deduped to the one entry), as the file driver would on start:
-/// without one, nothing in [runAirlockService] ever grants a file
-/// action, same as no driver running at all. Returns the [run] used,
-/// for a later `file-driver-stopped` naming the same one.
-Future<String> _serving(
-  LogbookWriter writer, {
-  String suit = 'suit-1',
-  String? run,
-}) async {
-  final theRun = run ?? _uniqueRun();
-  await writer.write(
-    Kind.parse('file-driver-serving')!,
-    Uint8List.fromList(utf8.encode(jsonEncode({'suit': suit, 'run': theRun}))),
-  );
-  return theRun;
-}
-
-/// A `run` value distinct from every other this test file has made,
-/// standing in for systemd's own random `$INVOCATION_ID`.
-int _runCounter = 0;
-String _uniqueRun() => 'run-${_runCounter++}';
-
 /// Like [_propose], but for program `read` at a real [PlaceInTrajectory]
 /// place (`[0, 0, n]`), so the proposal is actually decided through
 /// [Trajectory._consider] rather than rejected for an unparseable place —
@@ -410,15 +385,27 @@ Future<EntryId> _proposeReadAtRealPlace(
   );
 }
 
-/// Every [fileRequestGrantedKind] entry in [harness]'s logbook so far.
-List<String> _grantLines(Directory journalDir) => [
+/// Every decision the airlock kept in [journalDir] so far, read back as it
+/// reads its own history; a refusal of an undecided entry is left out.
+List<AirlockDecisionOnAction> _decisionsIn(Directory journalDir) => [
   for (final bytes in _entries(journalDir))
-    utf8.decode(bytes, allowMalformed: true),
-].where((text) => text.startsWith('$fileRequestGrantedKind\n')).toList();
+    if (utf8
+        .decode(bytes, allowMalformed: true)
+        .startsWith('${AirlockDecisionOnAction.kind}\n'))
+      if (AirlockDecisionEntry.readFromHistory(_afterHeader(bytes))
+          case final AirlockDecisionOnAction decision)
+        decision,
+];
 
-/// Every [kind] entry's own body, decoded, in [journalDir] so far — the
-/// same `<kind>\n<previous>\n<body>` reading [_grantLines] uses, for a kind
-/// whose body is a JSON object rather than a line of text.
+/// [bytes], an entry as the logbook stores it, after its
+/// `<kind>\n<previous>\n` header.
+Uint8List _afterHeader(Uint8List bytes) {
+  final first = bytes.indexOf(0x0a);
+  return Uint8List.sublistView(bytes, bytes.indexOf(0x0a, first + 1) + 1);
+}
+
+/// Every [kind] entry's own body, decoded, in [journalDir] so far, for a
+/// kind whose body is a JSON object.
 List<JsonObject> _entriesOfKind(Directory journalDir, String kind) =>
     [
       for (final bytes in _entries(journalDir))
@@ -446,126 +433,6 @@ Future<T> _awaitValue<T extends Object>(
   fail('value never arrived within $timeout');
 }
 
-/// Writes one [ModelRequestPiece] of [text] on the trajectory's own chain,
-/// extending [previous], and returns its own [EntryId].
-Future<EntryId> _writeModelRequestPiece(
-  LogbookWriter writer,
-  String text, {
-  required ObjectId previous,
-}) async {
-  final body = Uint8List.fromList(
-    utf8.encode(jsonEncode(ModelRequestPiece(text).toJson())),
-  );
-  await writer.write(
-    Kind.parse(ModelRequestPiece.kind)!,
-    body,
-    previous: previous,
-  );
-  return fakeEntryId(
-    Uint8List.fromList([
-      ...utf8.encode('${ModelRequestPiece.kind}\n${previous.hex}\n'),
-      ...body,
-    ]),
-  );
-}
-
-/// Admits and assigns a trajectory, writes one [ModelRequestPiece] of
-/// [text] (used as both the system prompt and the request, joining to its
-/// own sha256), writes the [ModelRequestFromPieces] naming it, then
-/// proposes `AskTheModel` naming that entry — exactly the chain
-/// [runAirlockService] needs to read `model-request` and
-/// `model-request-piece` back off the subscription it asked for (the
-/// regression these two kinds being missing from `kindsTheAirlockReads`
-/// caused: `entryOn` always answered "not in the logbook" and every
-/// model call failed).
-Future<EntryId> _proposeModelCall(
-  LogbookWriter writer,
-  String text, {
-  Map<String, Object?>? makeup,
-  Map<String, Object?>? rulesVersion,
-  String suit = 'suit-1',
-}) async {
-  final (_, assignedHash) = await _admitAndAssign(
-    writer,
-    makeup: makeup,
-    rulesVersion: rulesVersion,
-    suit: suit,
-  );
-  final pieceId = await _writeModelRequestPiece(
-    writer,
-    text,
-    previous: assignedHash,
-  );
-  final pieceObjectId = ObjectId.parse(pieceId.hex)!;
-  final textFromPieces = {
-    'pieces': [pieceId.hex],
-    'sha256': ObjectId.of(utf8.encode(text)).hex,
-  };
-  final requestBody = Uint8List.fromList(
-    utf8.encode(
-      jsonEncode({
-        'systemPrompt': textFromPieces,
-        'request': textFromPieces,
-        'builtFrom': <String>[],
-      }),
-    ),
-  );
-  await writer.write(
-    Kind.parse(ModelRequestFromPieces.kind)!,
-    requestBody,
-    previous: pieceObjectId,
-  );
-  final requestId = fakeEntryId(
-    Uint8List.fromList([
-      ...utf8.encode('${ModelRequestFromPieces.kind}\n${pieceObjectId.hex}\n'),
-      ...requestBody,
-    ]),
-  );
-  final proposedBody = Uint8List.fromList(
-    utf8.encode(
-      jsonEncode({
-        'program': 'model',
-        'place': [0, 0, 0],
-        'input': {'request': requestId.hex},
-      }),
-    ),
-  );
-  final requestObjectId = ObjectId.parse(requestId.hex)!;
-  await writer.write(
-    Kind.parse(ActionProposedByAgentLoop.kind)!,
-    proposedBody,
-    previous: requestObjectId,
-  );
-  return fakeEntryId(
-    Uint8List.fromList([
-      ...utf8.encode(
-        '${ActionProposedByAgentLoop.kind}\n${requestObjectId.hex}\n',
-      ),
-      ...proposedBody,
-    ]),
-  );
-}
-
-/// An [AsksTheModel] that hands [onAsked] the joined system prompt and
-/// request it was given, then answers a canned [FinishedReply].
-final class _FakeAsksTheModel implements AsksTheModel {
-  _FakeAsksTheModel(this.onAsked);
-
-  final void Function(String systemPrompt, String request) onAsked;
-
-  @override
-  Future<Outcome<ModelReply>> askTheModel(
-    ModelSignInName signIn,
-    ModelName model,
-    String systemPrompt,
-    String request, {
-    required void Function(ReplyArriving piece) report,
-  }) async {
-    onAsked(systemPrompt, request);
-    return const Ran(FinishedReply(text: 'ok'));
-  }
-}
-
 /// The ruling for every reach no test here proposes: these tests propose
 /// only reads and model calls.
 const _notProposedHere = Refuse(RefusedByRules('no test here proposes this'));
@@ -573,16 +440,14 @@ const _notProposedHere = Refuse(RefusedByRules('no test here proposes this'));
 ReadRuling _grantRead(Reads _) => const GrantRead(by: null);
 ModelCallRuling _refuseModelCall(CallsTheModel _) => _notProposedHere;
 ModelDriver? _noModelDriver(ModelSignInName _) => null;
-Drivers _noDrivers(Suit _) =>
-    const (files: null, programs: null, web: null, model: null);
 void _sayNothing(String _) {}
 
 /// [runAirlockService] writing to [harness]'s logbook and, unless
 /// [subscribe] says otherwise, reading the kinds production reads
-/// ([kindsTheAirlockReads]): every read granted unless
-/// [onRead] says otherwise, every model call refused unless [onModelCall]
-/// says otherwise, and no drivers unless [driversFor] gives some. It drains
-/// only when [drainOn] fires.
+/// ([kindsTheAirlockReads]): every read granted unless [onRead] says
+/// otherwise, and every model call refused unless [onModelCall] says
+/// otherwise. [now] dates each allow's `validUntil`, and [sleep] is what
+/// an expiry waits on. It drains only when [drainOn] fires.
 Future<void> _runService(
   LogbookServiceHarness harness, {
   Stream<Subscribed> Function()? subscribe,
@@ -590,7 +455,6 @@ Future<void> _runService(
   ReadRuling Function(Reads reach) onRead = _grantRead,
   ModelCallRuling Function(CallsTheModel reach) onModelCall = _refuseModelCall,
   ModelDriver? Function(ModelSignInName signIn) modelDriverOf = _noModelDriver,
-  Drivers Function(Suit suit) driversFor = _noDrivers,
   bool proposalsEnabled = true,
   void Function(String line) say = _sayNothing,
   Future<void> Function(AirlockRefusalOfUndecidedEntry refusal)? writeRefusal,
@@ -608,12 +472,11 @@ Future<void> _runService(
   Stream<void>? drainOn,
   SendsToTheLogbook? sends,
   Duration allowValidFor = const Duration(minutes: 5),
+  DateTime Function() now = DateTime.now,
+  Future<void> Function(Duration duration)? sleep,
 }) {
   final index = entryIndex ?? EntryIndex();
-  final airlock = Airlock(
-    sends ?? LogbookClient(harness.socketPath),
-    entryOn: index.entryOn,
-  );
+  final airlock = Airlock(sends ?? LogbookClient(harness.socketPath));
   return runAirlockService(
     subscribe:
         subscribe ??
@@ -621,7 +484,6 @@ Future<void> _runService(
           harness.readSocketPath!,
         ).subscribe(kinds: kindsTheAirlockReads),
     airlock: airlock,
-    driversFor: driversFor,
     proposalsEnabled: proposalsEnabled,
     entryIndex: index,
     writeRefusal: writeRefusal ?? airlock.writeRefusal,
@@ -643,6 +505,8 @@ Future<void> _runService(
     onReply: (_, _) => _notProposedHere,
     drainOn: drainOn ?? StreamController<void>().stream,
     allowValidFor: allowValidFor,
+    now: now,
+    sleep: sleep ?? Future<void>.delayed,
   );
 }
 
@@ -658,6 +522,9 @@ Future<void> _runOnceAndDrain(
   LogbookServiceHarness harness, {
   required ReadRuling Function(Reads reach) onRead,
   bool proposalsEnabled = true,
+  Duration allowValidFor = const Duration(minutes: 5),
+  DateTime Function() now = DateTime.now,
+  Future<void> Function(Duration duration)? sleep,
 }) async {
   final caughtUp = Completer<void>();
   final drain = StreamController<void>();
@@ -665,6 +532,9 @@ Future<void> _runOnceAndDrain(
     harness,
     onRead: onRead,
     proposalsEnabled: proposalsEnabled,
+    allowValidFor: allowValidFor,
+    now: now,
+    sleep: sleep,
     say: (line) {
       if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
         caughtUp.complete();
@@ -720,15 +590,13 @@ final class _RefusesOutcomes implements SendsToTheLogbook {
   }
 }
 
-/// A [SendsToTheLogbook] that holds back every file grant until [release]
-/// completes, as a grant retried through an outage lands late. [held]
-/// completes when one is held.
-final class _HoldsGrants implements SendsToTheLogbook {
-  _HoldsGrants(this._logbook);
+/// Sends every entry on to [_logbook], adding each refusal it meets to
+/// [refusals] before passing it on.
+final class _NotesRefusals implements SendsToTheLogbook {
+  _NotesRefusals(this._logbook);
 
   final SendsToTheLogbook _logbook;
-  final held = Completer<void>();
-  final release = Completer<void>();
+  final refusals = <WriteRefusal>[];
 
   @override
   Future<ObjectId> send(
@@ -736,11 +604,12 @@ final class _HoldsGrants implements SendsToTheLogbook {
     Uint8List body, {
     ObjectId? previous,
   }) async {
-    if (kind == fileRequestGrantedKind) {
-      if (!held.isCompleted) held.complete();
-      await release.future;
+    try {
+      return await _logbook.send(kind, body, previous: previous);
+    } on LogbookRefused catch (e) {
+      refusals.add(e.refusal);
+      rethrow;
     }
-    return _logbook.send(kind, body, previous: previous);
   }
 }
 
@@ -754,9 +623,14 @@ Future<void> Function(AirlockRefusalOfUndecidedEntry refusal) _recordInto(
 
 void main() {
   late LogbookServiceHarness harness;
+  // The logbook's own clock, which decides `not-yet`: the system clock
+  // unless a test steers it.
+  late DateTime Function() logbookNow;
 
   setUp(() async {
+    logbookNow = DateTime.now;
     harness = await LogbookServiceHarness.start(
+      now: () => logbookNow(),
       [
         'rules-version',
         'event-admitted-to-mission',
@@ -767,10 +641,6 @@ void main() {
         'outcome-of-proposed-action',
         'skipped-malformed-entry',
         'trajectory-closed',
-        fileRequestGrantedKind,
-        'file-driver-serving',
-        'file-driver-stopped',
-        'file-request-taken',
         ModelRequestFromPieces.kind,
         ModelRequestPiece.kind,
         'call-settings-chosen',
@@ -805,11 +675,11 @@ void main() {
         0,
       );
 
-      unawaited(_runService(harness));
+      unawaited(_runService(harness, allowValidFor: Duration.zero));
 
       final answer = await _awaitAnswer(harness, proposedId);
       expect(answer, isNotNull, reason: 'no answer within 2s');
-      // Granted, then not carried out: no file driver is serving.
+      // Granted, then expired: no driver takes it in these tests.
       final outcome = Program.read.outcomeFromJson(answer!.result);
       expect(outcome, isA<NothingRan>());
     },
@@ -851,42 +721,9 @@ void main() {
     expect(ended, isFalse);
   });
 
-  test('an allowed read writes a file-request-granted entry, and rebuilding '
-      "answered from it stops a restart deciding the same proposal twice "
-      '(task 100)', () async {
-    final writer = LogbookWriter(harness.socketPath);
-    await _serving(writer);
-    final proposedId = await _proposeReadAtRealPlace(writer, 0);
-    var decided = 0;
-    ReadRuling countAndGrant(Reads _) {
-      decided++;
-      return const GrantRead(by: null);
-    }
-
-    await _runOnceAndDrain(harness, onRead: countAndGrant);
-    expect(decided, 1);
-    final grants = _grantLines(harness.journalDir);
-    expect(grants, hasLength(1));
-    final body = JsonObject.decode(
-      grants.single.substring(grants.single.indexOf('{')),
-    );
-    expect(body.string('proposed'), proposedId.hex);
-
-    // A second run over the same backlog is a restart: answered must
-    // already count this proposal's grant, or it is decided again. The
-    // first run has fully drained before this one starts.
-    await _runOnceAndDrain(harness, onRead: countAndGrant);
-    expect(
-      decided,
-      1,
-      reason:
-          'answered must stop a restart from deciding the same '
-          'proposal again',
-    );
-  });
-
-  test('a restart after an allow was kept but before its outcome answers '
-      'the proposal and never decides it again', () async {
+  test('a restart after an allow was kept, with nothing extending it, '
+      'expires it once its validUntil has passed, and never decides it '
+      'again', () async {
     final proposedId = await _proposeReadAtRealPlace(
       LogbookWriter(harness.socketPath),
       0,
@@ -897,27 +734,27 @@ void main() {
       return const GrantRead(by: null);
     }
 
-    await expectLater(
-      _runService(
-        harness,
-        onRead: countAndGrant,
-        sends: _StopsBeforeAnyOutcome(LogbookClient(harness.socketPath)),
-      ),
-      throwsA(isA<StateError>()),
+    // Decided ten minutes ago, so its five-minute allow has expired by the
+    // logbook's own clock; this run's expiry never fires, as when the
+    // service stops before it.
+    await _runOnceAndDrain(
+      harness,
+      onRead: countAndGrant,
+      now: () => DateTime.now().subtract(const Duration(minutes: 10)),
+      sleep: (_) => Completer<void>().future,
     );
     expect(decided, 1);
+    expect(await _awaitAnswer(harness, proposedId), isNull);
 
     // The logbook keeps one decision per proposal, and an allow decided
     // again has a new valid-until, so a second decision would be refused.
     await _runOnceAndDrain(harness, onRead: countAndGrant);
-    await _runOnceAndDrain(harness, onRead: countAndGrant);
     expect(decided, 1);
     final answer = await _awaitAnswer(harness, proposedId);
-    expect(answer, isNotNull);
+    expect(answer, isNotNull, reason: 'the restart never expired the allow');
     expect(
       Program.read.outcomeFromJson(answer!.result),
-      isA<StoppedPartway<Object?>>(),
-      reason: 'whether an allow ran before the stop is unknown',
+      isA<NothingRan>().having((n) => n.why, 'why', allowExpired.why),
     );
   });
 
@@ -1024,66 +861,7 @@ void main() {
     );
   });
 
-  test('a file grant answers the proposal its chain extends, not the one its '
-      'body names', () async {
-    final writer = LogbookWriter(harness.socketPath);
-    final grantedByChain = await _proposeReadAtRealPlace(writer, 0);
-    final namedInBody = EntryId.parse(
-      _written(
-        await writer.write(
-          Kind.parse(ActionProposedByAgentLoop.kind)!,
-          utf8.encode(
-            jsonEncode({
-              'program': 'read',
-              'place': [0, 0, 1],
-              'input': 'b.txt',
-            }),
-          ),
-          previous: ObjectId.parse(grantedByChain.hex),
-        ),
-      ).hex,
-    )!;
-    final decision = _written(
-      await writer.write(
-        Kind.parse(AirlockDecisionOnAction.kind)!,
-        DecisionBody(
-          ObjectId.parse(grantedByChain.hex)!,
-          DenyHead.deny,
-          Uint8List(0),
-        ).encode(),
-      ),
-    );
-    await writer.write(
-      Kind.parse(fileRequestGrantedKind)!,
-      utf8.encode(
-        jsonEncode(
-          fileRequestGrantedToJson(
-            namedInBody,
-            Suit.parse('suit-1')!,
-            ReadFileRequest(RelativePath.parse('b.txt')!),
-          ),
-        ),
-      ),
-      previous: decision,
-    );
-    var decided = 0;
-    ReadRuling countAndGrant(Reads _) {
-      decided++;
-      return const GrantRead(by: null);
-    }
-
-    await _runOnceAndDrain(harness, onRead: countAndGrant);
-
-    expect(
-      decided,
-      1,
-      reason:
-          'the proposal the body named has no grant on its own chain, so '
-          'it is still decided',
-    );
-  });
-
-  test('a refusal of every outcome, met answering a proposal decided before '
+  test('a refusal of every outcome, met expiring an allow decided before '
       'a restart, stops the service instead of leaving the loop waiting '
       'quietly', () async {
     await _proposeReadAtRealPlace(LogbookWriter(harness.socketPath), 0);
@@ -1091,6 +869,7 @@ void main() {
       _runService(
         harness,
         sends: _StopsBeforeAnyOutcome(LogbookClient(harness.socketPath)),
+        allowValidFor: Duration.zero,
       ),
       throwsA(isA<StateError>()),
     );
@@ -1104,252 +883,112 @@ void main() {
     );
   });
 
-  test('a refusal of every outcome, met answering a grant whose driver '
-      'stopped, stops the service with the grant still to answer', () async {
-    final writer = LogbookWriter(harness.socketPath);
-    final run = await _serving(writer);
-    await _proposeReadAtRealPlace(writer, 0);
-    await _runOnceAndDrain(harness, onRead: _grantRead);
-    expect(_grantLines(harness.journalDir), hasLength(1));
-    await writer.write(
-      Kind.parse('file-driver-stopped')!,
-      Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({'suit': 'suit-1', 'run': run, 'result': 'exit-code'}),
-        ),
-      ),
+  test('an allow no driver takes is answered NothingRan once its '
+      'validUntil has passed, by the logbook\'s own clock', () async {
+    final proposedId = await _proposeReadAtRealPlace(
+      LogbookWriter(harness.socketPath),
+      0,
     );
-
-    await expectLater(
-      _runService(
-        harness,
-        sends: _RefusesOutcomes(LogbookClient(harness.socketPath)),
-      ).timeout(const Duration(seconds: 2)),
-      throwsA(isA<LogbookRefused>()),
-    );
-  });
-
-  test('a grant whose stop loses the tip to the driver\'s taken stays '
-      'pending, and the taken, read with no run open, answers it', () async {
-    final writer = LogbookWriter(harness.socketPath);
-    final runA = await _serving(writer);
-    final proposedId = await _proposeReadAtRealPlace(writer, 0);
-    await _runOnceAndDrain(harness, onRead: _grantRead);
-    final grant = _entries(harness.journalDir).firstWhere(
-      (bytes) => utf8
-          .decode(bytes, allowMalformed: true)
-          .startsWith('$fileRequestGrantedKind\n'),
-    );
-
-    // The stop is logged before the take, so a restart replaying the stop
-    // writes its NothingRan extending the grant and finds the take there.
-    _written(
-      await writer.write(
-        Kind.parse('file-driver-stopped')!,
-        Uint8List.fromList(
-          utf8.encode(
-            jsonEncode({'suit': 'suit-1', 'run': runA, 'result': 'exit-code'}),
-          ),
-        ),
-      ),
-    );
-    _written(
-      await writer.write(
-        Kind.parse('file-request-taken')!,
-        Uint8List.fromList(
-          utf8.encode(jsonEncode({'proposed': proposedId.hex})),
-        ),
-        previous: ObjectId.of(grant),
-      ),
-    );
-
-    final lines = <String>[];
-    final caughtUp = Completer<void>();
-    unawaited(
-      _runService(
-        harness,
-        say: (line) {
-          lines.add(line);
-          if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
-            caughtUp.complete();
-          }
-        },
-      ),
-    );
-    await caughtUp.future.timeout(
-      const Duration(seconds: 2),
-      onTimeout: () => fail('service never reported caught up'),
-    );
-    expect(
-      lines,
-      contains(contains('another entry extends it first')),
-      reason: 'the stop must have lost the tip to the taken',
-    );
-
-    final answer = await _awaitAnswer(harness, proposedId);
-    expect(
-      answer,
-      isNotNull,
-      reason:
-          'the taken grant went unanswered: its stop dropped it, or the '
-          'taken, read with no run open, did not answer it',
-    );
-    expect(
-      Program.read.outcomeFromJson(answer!.result),
-      isA<StoppedPartway<ReadResult>>(),
-    );
-  });
-
-  test('a taken whose body can\'t be read still takes the grant its chain '
-      'extends, so the grant is answered, not stuck', () async {
-    final writer = LogbookWriter(harness.socketPath);
-    final run = await _serving(writer);
-    final proposedId = await _proposeReadAtRealPlace(writer, 0);
-    await _runOnceAndDrain(harness, onRead: _grantRead);
-    final grant = _entries(harness.journalDir).firstWhere(
-      (bytes) => utf8
-          .decode(bytes, allowMalformed: true)
-          .startsWith('$fileRequestGrantedKind\n'),
-    );
-
-    // Stop, then a taken naming no proposal: the stop's answer loses the
-    // tip to it, so only the taken itself is left to answer the grant.
-    _written(
-      await writer.write(
-        Kind.parse('file-driver-stopped')!,
-        Uint8List.fromList(
-          utf8.encode(
-            jsonEncode({'suit': 'suit-1', 'run': run, 'result': 'exit-code'}),
-          ),
-        ),
-      ),
-    );
-    _written(
-      await writer.write(
-        Kind.parse('file-request-taken')!,
-        Uint8List.fromList(utf8.encode('{}')),
-        previous: ObjectId.of(grant),
-      ),
-    );
-
-    final lines = <String>[];
-    unawaited(_runService(harness, say: lines.add));
-
-    final answer = await _awaitAnswer(harness, proposedId);
-    expect(
-      answer,
-      isNotNull,
-      reason: 'the grant was left stuck behind an unreadable taken',
-    );
-    expect(
-      Program.read.outcomeFromJson(answer!.result),
-      isA<StoppedPartway<ReadResult>>(),
-    );
-    expect(lines, contains(contains('not a file-request-taken entry')));
-  });
-
-  test('a grant whose run was replaced by a new one is answered when its '
-      'taken is read, not left for the new run\'s stop', () async {
-    final writer = LogbookWriter(harness.socketPath);
-    await _serving(writer);
-    final proposedId = await _proposeReadAtRealPlace(writer, 0);
-    await _runOnceAndDrain(harness, onRead: _grantRead);
-    final grant = _entries(harness.journalDir).firstWhere(
-      (bytes) => utf8
-          .decode(bytes, allowMalformed: true)
-          .startsWith('$fileRequestGrantedKind\n'),
-    );
-
-    // A new run with no stop before it ends the old one; the old run's
-    // taken lands after, so the old run's end loses the tip to it.
-    await _serving(writer);
-    _written(
-      await writer.write(
-        Kind.parse('file-request-taken')!,
-        Uint8List.fromList(
-          utf8.encode(jsonEncode({'proposed': proposedId.hex})),
-        ),
-        previous: ObjectId.of(grant),
-      ),
-    );
-
-    final lines = <String>[];
-    unawaited(_runService(harness, say: lines.add));
-
-    final answer = await _awaitAnswer(harness, proposedId);
-    expect(
-      answer,
-      isNotNull,
-      reason: 'the old run\'s taken grant was left for the new run\'s stop',
-    );
-    expect(
-      Program.read.outcomeFromJson(answer!.result),
-      isA<StoppedPartway<ReadResult>>(),
-    );
-    expect(lines, contains(contains('another entry extends it first')));
-  });
-
-  test('a grant kept after its suit\'s run stopped is answered NothingRan, '
-      'not left for a later run\'s stop', () async {
-    final writer = LogbookWriter(harness.socketPath);
-    final run = await _serving(writer);
-    final proposedId = await _proposeReadAtRealPlace(writer, 0);
-    final sends = _HoldsGrants(LogbookClient(harness.socketPath));
-    final lines = <String>[];
-    unawaited(_runService(harness, sends: sends, say: lines.add));
-
-    await sends.held.future.timeout(
-      const Duration(seconds: 2),
-      onTimeout: () => fail('the service never granted the read'),
-    );
-    _written(
-      await writer.write(
-        Kind.parse('file-driver-stopped')!,
-        Uint8List.fromList(
-          utf8.encode(
-            jsonEncode({'suit': 'suit-1', 'run': run, 'result': 'exit-code'}),
-          ),
-        ),
-      ),
-    );
-    // The service is blocked on the held grant, so the stop is in the log
-    // first: it reads the stop with nothing pending, then the grant.
-    sends.release.complete();
-
-    final answer = await _awaitAnswer(harness, proposedId);
-    expect(
-      answer,
-      isNotNull,
-      reason: 'a grant kept with no run open was left for a later stop',
-    );
-    expect(Program.read.outcomeFromJson(answer!.result), isA<NothingRan>());
-    expect(_grantLines(harness.journalDir), hasLength(1));
-  });
-
-  test('an allow kept after its own validUntil is answered NothingRan, '
-      'never granted', () async {
-    final writer = LogbookWriter(harness.socketPath);
-    await _serving(writer);
-    final proposedId = await _proposeReadAtRealPlace(writer, 0);
 
     unawaited(_runService(harness, allowValidFor: Duration.zero));
 
     final answer = await _awaitAnswer(harness, proposedId);
+    expect(answer, isNotNull, reason: 'the untaken allow was never expired');
     expect(
-      answer,
-      isNotNull,
-      reason: 'the expired allow was not answered; granted instead?',
+      Program.read.outcomeFromJson(answer!.result),
+      isA<NothingRan>().having((n) => n.why, 'why', allowExpired.why),
     );
-    final outcome = Program.read.outcomeFromJson(answer!.result);
-    expect(outcome, isA<NothingRan>());
-    expect((outcome as NothingRan).why, contains('expired'));
-    expect(_grantLines(harness.journalDir), isEmpty);
+  });
+
+  group('an untaken allow\'s expiry, against the logbook\'s own clock', () {
+    // The airlock's clock, which every fake sleep moves on.
+    late DateTime clock;
+    late _NotesRefusals sends;
+    late List<Duration> sleeps;
+
+    setUp(() {
+      clock = DateTime.now().toUtc();
+      sends = _NotesRefusals(LogbookClient(harness.socketPath));
+      sleeps = [];
+    });
+
+    Future<({EntryId proposed, JsonValue result})?> expiryOf(
+      EntryId proposedId,
+    ) {
+      unawaited(
+        _runService(
+          harness,
+          sends: sends,
+          now: () => clock,
+          sleep: (duration) async {
+            sleeps.add(duration);
+            clock = clock.add(duration);
+          },
+        ),
+      );
+      return _awaitAnswer(harness, proposedId);
+    }
+
+    test('is written strictly after validUntil, so a logbook on the same '
+        'clock keeps it at the first try', () async {
+      logbookNow = () => clock;
+      final proposedId = await _proposeReadAtRealPlace(
+        LogbookWriter(harness.socketPath),
+        0,
+      );
+
+      final answer = await expiryOf(proposedId);
+
+      expect(answer, isNotNull, reason: 'never expired');
+      expect(
+        Program.read.outcomeFromJson(answer!.result),
+        isA<NothingRan>().having((n) => n.why, 'why', allowExpired.why),
+      );
+      // validUntil is kept to the millisecond, so the wait is five minutes
+      // less what that cut, plus the one millisecond past it.
+      expect(sleeps.first, greaterThan(const Duration(minutes: 5)));
+      expect(
+        sleeps.first,
+        lessThanOrEqualTo(const Duration(minutes: 5, milliseconds: 1)),
+      );
+      expect(
+        sends.refusals,
+        isEmpty,
+        reason: 'at validUntil itself the logbook still says not-yet',
+      );
+    });
+
+    test('is written again after not-yet while the logbook\'s clock lags, '
+        'until it keeps it', () async {
+      logbookNow = () => clock.subtract(const Duration(seconds: 10));
+      final proposedId = await _proposeReadAtRealPlace(
+        LogbookWriter(harness.socketPath),
+        0,
+      );
+
+      final answer = await expiryOf(proposedId);
+
+      expect(answer, isNotNull, reason: 'a not-yet stopped the expiry');
+      expect(
+        Program.read.outcomeFromJson(answer!.result),
+        isA<NothingRan>().having((n) => n.why, 'why', allowExpired.why),
+      );
+      expect(sends.refusals, isNotEmpty);
+      expect(
+        sends.refusals,
+        everyElement(
+          isA<RefusedWithoutDetail>().having(
+            (r) => r.reason,
+            'reason',
+            RefusalWithoutDetail.notYet,
+          ),
+        ),
+      );
+    });
   });
 
   test('a proposal already answered by an outcome-of-proposed-action entry '
       'is not decided again on restart', () async {
-    // No driver serving, so the granted read is answered by NothingRan
-    // directly: an outcome entry, never a grant.
     final proposedId = await _proposeReadAtRealPlace(
       LogbookWriter(harness.socketPath),
       0,
@@ -1360,11 +999,14 @@ void main() {
       return const GrantRead(by: null);
     }
 
-    await _runOnceAndDrain(harness, onRead: countAndGrant);
+    await _runOnceAndDrain(
+      harness,
+      onRead: countAndGrant,
+      allowValidFor: Duration.zero,
+    );
     expect(decided, 1);
     final answer = await _awaitAnswer(harness, proposedId);
     expect(Program.read.outcomeFromJson(answer!.result), isA<NothingRan>());
-    expect(_grantLines(harness.journalDir), isEmpty);
 
     await _runOnceAndDrain(harness, onRead: countAndGrant);
     expect(
@@ -1376,311 +1018,30 @@ void main() {
     );
   });
 
-  test(
-    'no driver serving when a file action is decided answers NothingRan, '
-    'never a grant (file-grants-through-the-logbook, fixes issue #65)',
-    () async {
-      final writer = LogbookWriter(harness.socketPath);
-      final proposedId = await _proposeReadAtRealPlace(writer, 0);
-
-      unawaited(_runService(harness));
-
-      final answer = await _awaitAnswer(harness, proposedId);
-      expect(answer, isNotNull, reason: 'no answer within 2s');
-      final outcome = Program.read.outcomeFromJson(answer!.result);
-      expect(outcome, isA<NothingRan>());
-      expect(
-        (outcome as NothingRan).why,
-        contains('no file driver is serving'),
-      );
-      expect(_grantLines(harness.journalDir), isEmpty);
-    },
-  );
-
-  test('a suit\'s driver stopping answers each of its pending grants: '
-      'NothingRan extending one never taken, StoppedPartway extending one '
-      'that was', () async {
-    final writer = LogbookWriter(harness.socketPath);
-    final run = await _serving(writer);
-    final (_, assignedHash) = await _admitAndAssign(writer);
-
-    // Two proposals on the one trajectory, chained in sequence — a
-    // second `_admitAndAssign` would refuse as "in-use loop-1": a loop
-    // user has one open trajectory, not two, so both grants here have
-    // to come from the same one.
-    Future<ObjectId> proposeReadAt(int n, {required ObjectId previous}) async {
-      final body = Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({
-            'program': 'read',
-            'place': [0, 0, n],
-            'input': 'a.txt',
-          }),
-        ),
-      );
-      return _written(
-        await writer.write(
-          Kind.parse(ActionProposedByAgentLoop.kind)!,
-          body,
-          previous: previous,
-        ),
-      );
-    }
-
-    final neverTakenTip = await proposeReadAt(0, previous: assignedHash);
-    final takenTip = await proposeReadAt(1, previous: neverTakenTip);
-    final neverTaken = EntryId.parse(neverTakenTip.hex)!;
-    final taken = EntryId.parse(takenTip.hex)!;
-
-    final caughtUp = Completer<void>();
-    unawaited(
-      _runService(
-        harness,
-        say: (line) {
-          if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
-            caughtUp.complete();
-          }
-        },
-      ),
-    );
-    await caughtUp.future.timeout(
-      const Duration(seconds: 2),
-      onTimeout: () => fail('service never reported caught up'),
-    );
-    // "airlock service: live" is said before the backlog's own buffered
-    // proposals are considered (same race the task 100 test above works
-    // around): a moment for both grants to actually land.
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    final grants = _grantLines(harness.journalDir);
-    expect(grants, hasLength(2));
-
-    // The driver takes `taken`'s grant, extending it as a driver does, but
-    // never `neverTaken`'s, then stops — a crash mid-work, or a suit
-    // handoff, same either way.
-    final takenGrant = _entries(harness.journalDir).firstWhere((bytes) {
-      final text = utf8.decode(bytes, allowMalformed: true);
-      return text.startsWith('$fileRequestGrantedKind\n') &&
-          text.contains('"proposed":"${taken.hex}"');
-    });
-    _written(
-      await writer.write(
-        Kind.parse('file-request-taken')!,
-        Uint8List.fromList(utf8.encode(jsonEncode({'proposed': taken.hex}))),
-        previous: ObjectId.of(takenGrant),
-      ),
-    );
-    await writer.write(
-      Kind.parse('file-driver-stopped')!,
-      Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({'suit': 'suit-1', 'run': run, 'result': 'exit-code'}),
-        ),
-      ),
-    );
-
-    final neverTakenAnswer = await _awaitAnswer(harness, neverTaken);
-    expect(
-      neverTakenAnswer,
-      isNotNull,
-      reason: 'the never-taken grant got no answer within 2s',
-    );
-    expect(
-      Program.read.outcomeFromJson(neverTakenAnswer!.result),
-      isA<NothingRan>(),
-    );
-
-    final takenAnswer = await _awaitAnswer(harness, taken);
-    expect(
-      takenAnswer,
-      isNotNull,
-      reason: 'the taken grant got no answer within 2s',
-    );
-    final takenOutcome = Program.read.outcomeFromJson(takenAnswer!.result);
-    expect(takenOutcome, isA<StoppedPartway<ReadResult>>());
-    expect(
-      (takenOutcome as StoppedPartway<ReadResult>).why,
-      contains('stopped before answering'),
-    );
-  });
-
-  test('a new serving under a different run ends the previous one\'s own '
-      'pending grant, with no stopped at all (a power loss, '
-      'file-grants-through-the-logbook)', () async {
-    final writer = LogbookWriter(harness.socketPath);
-    await _serving(writer, run: 'run-a');
-    final proposedId = await _proposeReadAtRealPlace(writer, 0);
-
-    final caughtUp = Completer<void>();
-    unawaited(
-      _runService(
-        harness,
-        say: (line) {
-          if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
-            caughtUp.complete();
-          }
-        },
-      ),
-    );
-    await caughtUp.future.timeout(
-      const Duration(seconds: 2),
-      onTimeout: () => fail('service never reported caught up'),
-    );
-    // Same race as above: a moment for the backlog's own grant to land
-    // before the second `serving` is written.
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    expect(_grantLines(harness.journalDir), hasLength(1));
-
-    // No `file-driver-stopped` at all, and a different run: the new
-    // serving alone must still close out run-a's pending grant.
-    await _serving(writer, run: 'run-b');
-
-    final answer = await _awaitAnswer(harness, proposedId);
-    expect(answer, isNotNull, reason: 'no answer within 2s');
-    expect(Program.read.outcomeFromJson(answer!.result), isA<NothingRan>());
-  });
-
-  test('a stale file-driver-stopped, for a run already superseded by a new '
-      'serving, never ends the one open now', () async {
-    final writer = LogbookWriter(harness.socketPath);
-    await _serving(writer, run: 'run-a');
-    final proposedId = await _proposeReadAtRealPlace(writer, 0);
-
-    final caughtUp = Completer<void>();
-    unawaited(
-      _runService(
-        harness,
-        say: (line) {
-          if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
-            caughtUp.complete();
-          }
-        },
-      ),
-    );
-    await caughtUp.future.timeout(
-      const Duration(seconds: 2),
-      onTimeout: () => fail('service never reported caught up'),
-    );
-    // Same race as above: a moment for the backlog's own grant to land
-    // before run-b is written — the proposal is only decided once
-    // caught up, so the grant it answers must exist before run-b can
-    // retroactively answer it, same as the test above.
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    expect(_grantLines(harness.journalDir), hasLength(1));
-
-    // run-b ends run-a's own session, answering its pending grant.
-    await _serving(writer, run: 'run-b');
-    final answered = await _awaitAnswer(harness, proposedId);
-    expect(answered, isNotNull, reason: 'run-b should have closed this out');
-
-    // A stale stopped for run-a, arriving late, must leave run-b serving.
-    await writer.write(
-      Kind.parse('file-driver-stopped')!,
-      Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({'suit': 'suit-1', 'run': 'run-a', 'result': 'exit-code'}),
-        ),
-      ),
-    );
-    // A read proposed after it is granted only while run-b still serves;
-    // had the stale stopped ended run-b, it would be answered "no file
-    // driver is serving" with no grant, and this wait would time out.
-    _written(
-      await writer.write(
-        Kind.parse(ActionProposedByAgentLoop.kind)!,
-        utf8.encode(
-          jsonEncode({
-            'program': 'read',
-            'place': [0, 0, 1],
-            'input': 'b.txt',
-          }),
-        ),
-        previous: ObjectId.parse(proposedId.hex),
-      ),
-    );
-    await _awaitValue(
-      () => _grantLines(harness.journalDir).length == 2 ? true : null,
-    );
-  });
-
-  test('an allowed model call reads its model-request and model-request-piece '
-      'entries back off the subscription, and the driver gets the joined '
-      'text (regression: both kinds were missing from kindsTheAirlockReads, '
-      'so entryOn always answered "not in the logbook" and every model call '
-      'failed)', () async {
-    final proposedId = await _proposeModelCall(
+  test('an allowed read is addressed to the file driver of its own '
+      'trajectory\'s suit, not one fixed suit', () async {
+    final proposedId = await _proposeReadAtRealPlace(
       LogbookWriter(harness.socketPath),
-      'hello',
+      0,
+      suit: 'suit-2',
     );
 
-    String? systemPromptAsked;
-    String? requestAsked;
-    final fakeModelDriver = _FakeAsksTheModel((system, request) {
-      systemPromptAsked = system;
-      requestAsked = request;
-    });
+    unawaited(_runService(harness));
 
-    final signIn = ModelSignInName.parse('nick-claude-team')!;
-    unawaited(
-      _runService(
-        harness,
-        onModelCall: (_) => GrantModelCall(
-          CallGoesAsStartingModel(
-            ModelAndSignIn(
-              signIn: signIn,
-              model: ModelName.parse('claude-opus-5-5')!,
-            ),
-            rules: fakeEntryId(Uint8List.fromList([0])),
-          ),
-        ),
-        modelDriverOf: (asked) => asked == signIn
-            ? ModelDriver.named(DriverName.parse('model-driver')!)
-            : null,
-        driversFor: (_) =>
-            (files: null, programs: null, web: null, model: fakeModelDriver),
+    final decision = await _awaitValue(
+      () => _decisionsIn(
+        harness.journalDir,
+      ).where((d) => d.proposed == proposedId).firstOrNull,
+    );
+    expect(
+      decision.decision,
+      isA<AllowedRead>().having(
+        (read) => read.driver,
+        'driver',
+        FileDriver(Suit.parse('suit-2')!),
       ),
     );
-
-    final answer = await _awaitAnswer(harness, proposedId);
-    expect(answer, isNotNull, reason: 'no answer within 2s');
-    final outcome = Program.askTheModel.outcomeFromJson(answer!.result);
-    expect(
-      outcome,
-      isA<Ran<ModelReply>>(),
-      reason:
-          'entryOn must find the model-request/model-request-piece '
-          'entries, not answer NothingRan("… is not in the logbook") '
-          '(regression). Got: '
-          '${outcome is NothingRan ? outcome.why : outcome}',
-    );
-    expect(systemPromptAsked, 'hello');
-    expect(requestAsked, 'hello');
   });
-
-  test(
-    'builds each trajectory\'s drivers from its own suit, not one fixed set',
-    () async {
-      final proposedId = await _proposeReadAtRealPlace(
-        LogbookWriter(harness.socketPath),
-        0,
-        suit: 'suit-2',
-      );
-
-      final seenSuits = <Suit>[];
-      unawaited(
-        _runService(
-          harness,
-          driversFor: (suit) {
-            seenSuits.add(suit);
-            return _noDrivers(suit);
-          },
-        ),
-      );
-
-      final answer = await _awaitAnswer(harness, proposedId);
-      expect(answer, isNotNull, reason: 'no answer within 2s');
-      expect(seenSuits, [Suit.parse('suit-2')]);
-    },
-  );
 
   test('reads a rules-version entry with a web-requests row as rules, never '
       'skipping it, and still decides a proposal under it', () async {
@@ -1716,15 +1077,17 @@ void main() {
       },
     );
 
-    unawaited(_runService(harness));
+    unawaited(_runService(harness, allowValidFor: Duration.zero));
 
     final answer = await _awaitAnswer(harness, proposedId);
     expect(answer, isNotNull, reason: 'no answer within 2s');
     final outcome = Program.read.outcomeFromJson(answer!.result);
-    // Granted, then not carried out for lack of a file driver: never
-    // fail-closed for lack of rules.
-    expect(outcome, isA<NothingRan>());
-    expect((outcome as NothingRan).why, contains('no file driver is serving'));
+    // Granted, then expired with no driver to take it: never fail-closed
+    // for lack of rules.
+    expect(
+      outcome,
+      isA<NothingRan>().having((n) => n.why, 'why', allowExpired.why),
+    );
     expect(
       _skippedEntryLines(harness.journalDir),
       isEmpty,
@@ -1759,7 +1122,11 @@ void main() {
 
       // The same backlog with the gate open is answered, so the place is
       // real and the gate alone kept it unanswered above.
-      await _runOnceAndDrain(harness, onRead: _grantRead);
+      await _runOnceAndDrain(
+        harness,
+        onRead: _grantRead,
+        allowValidFor: Duration.zero,
+      );
       expect(await _awaitAnswer(harness, proposedId), isNotNull);
     },
   );
@@ -2010,6 +1377,7 @@ void main() {
               harness.readSocketPath!,
             ).subscribe(kinds: kindsTheAirlockReads);
           },
+          allowValidFor: Duration.zero,
         ),
       );
 
@@ -2237,7 +1605,11 @@ void main() {
           yield const CaughtUp(null);
           await Future<void>.delayed(const Duration(milliseconds: 300));
           yield admitted;
+          // Open, as a live subscription stays, so the allow's expiry is
+          // still read off the loop.
+          await Completer<void>().future;
         },
+        allowValidFor: Duration.zero,
       ),
     );
 
@@ -2251,10 +1623,12 @@ void main() {
     final answer = await _awaitAnswer(harness, proposedId);
     expect(answer, isNotNull, reason: 'no answer after rules arrived late');
     final outcome = Program.read.outcomeFromJson(answer!.result);
-    // Decided for real, then not carried out for lack of a file driver:
-    // never refused for having no rules or suit.
-    expect(outcome, isA<NothingRan>());
-    expect((outcome as NothingRan).why, contains('no file driver is serving'));
+    // Decided for real, then expired with no driver to take it: never
+    // refused for having no rules or suit.
+    expect(
+      outcome,
+      isA<NothingRan>().having((n) => n.why, 'why', allowExpired.why),
+    );
   });
 
   test('a trajectory that closes before it ever got rules or suit refuses '
