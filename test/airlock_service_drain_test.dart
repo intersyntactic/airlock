@@ -203,6 +203,26 @@ Future<({EntryId proposed, Object? result})?> _awaitAnswer(
   return null;
 }
 
+/// Sends every entry but an outcome to [_logbook]. An outcome fails as it
+/// would with the logbook unreachable.
+final class _OutcomesFail implements SendsToTheLogbook {
+  const _OutcomesFail(this._logbook);
+
+  final SendsToTheLogbook _logbook;
+
+  @override
+  Future<ObjectId> send(
+    String kind,
+    Uint8List body, {
+    ObjectId? previous,
+  }) async {
+    if (kind == outcomeOfProposedActionKind) {
+      throw const LogbookFailed('socket unreachable');
+    }
+    return _logbook.send(kind, body, previous: previous);
+  }
+}
+
 /// Every ruling a refusal: a refused proposal is still answered with an
 /// outcome, which is all draining needs to observe.
 const _refused = Refuse(RefusedByRules('refused by this test'));
@@ -304,6 +324,64 @@ void main() {
       afterAnswer,
       isNull,
       reason: 'a proposal after draining should never be considered',
+    );
+  });
+
+  test('a stop signal during a logbook outage ends the service, giving up '
+      'the outcome write it was retrying', () async {
+    final entryIndex = EntryIndex();
+    final retrying = Completer<void>();
+    final stop = Completer<void>();
+    final airlock = Airlock(
+      _OutcomesFail(LogbookClient(harness.socketPath)),
+      entryOn: entryIndex.entryOn,
+      // A backoff that never ends: only the stop can end the wait.
+      sleep: (_) {
+        if (!retrying.isCompleted) retrying.complete();
+        return Completer<void>().future;
+      },
+      stopRequested: stop.future,
+    );
+
+    final serviceDone = runAirlockService(
+      subscribe: () =>
+          LogbookReader(harness.readSocketPath!)
+              .subscribe(kinds: kindsTheAirlockReads),
+      airlock: airlock,
+      driversFor: (_) =>
+          const (files: null, programs: null, web: null, model: null),
+      proposalsEnabled: true,
+      entryIndex: entryIndex,
+      writeRefusal: airlock.writeRefusal,
+      writeLogbookEntry: airlock.writeLogbookEntry,
+      writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+      writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+      writeOutcomeExtending: airlock.writeOutcomeExtending,
+      say: (_) {},
+      modelDriverOf: (_) => null,
+      onRead: (_, _) => _refused,
+      onWrite: (_, _) => _refused,
+      onStart: (_, _) => _refused,
+      onWebRequests: (_, _) => _refused,
+      onFetch: (_, _) => _refused,
+      onModelCall: (_, _) => _refused,
+      onReply: (_, _) => _refused,
+      drainOn: stop.future.asStream(),
+    );
+
+    await _propose(LogbookWriter(harness.socketPath), 'outage');
+    await retrying.future.timeout(
+      const Duration(seconds: 2),
+      onTimeout: () => fail('the outcome write never retried'),
+    );
+    stop.complete();
+
+    await expectLater(
+      serviceDone.timeout(
+        const Duration(seconds: 2),
+        onTimeout: () => fail('runAirlockService did not stop while retrying'),
+      ),
+      throwsA(isA<StoppedBeforeTheLogbookAnswered>()),
     );
   });
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.1
+
+- A stop signal ends the service during a logbook outage. A write waiting
+  to retry gives up when `Airlock`'s new `stopRequested` completes, and
+  throws `StoppedBeforeTheLogbookAnswered` out of `runAirlockService`. A
+  restart answers what it left, as after a crash. The service binary
+  feeds one SIGTERM watch to both, and a second SIGTERM ends it at once.
+
 ## 0.12.0
 
 Moves to `is_airlock_api` ^0.34.1, `is_logbook_client` ^0.11.0 and

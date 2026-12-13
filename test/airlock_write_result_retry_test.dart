@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -539,4 +540,129 @@ void main() {
       expect(logbook.sent[2].previous, _id('decision'));
     });
   });
+
+  group('a stop requested while a write waits to retry', () {
+    final allowedRead = _decided(ruling: const GrantRead(by: null));
+    // Each retry loop the Airlock has: the decision's, the outcome's, and
+    // the file grant's. [answered] is how many sends succeed first.
+    final writes =
+        <
+          ({
+            String name,
+            int answered,
+            Future<Object?> Function(Airlock airlock) write,
+          })
+        >[
+          (
+            name: 'writeDecision',
+            answered: 0,
+            write: (airlock) => airlock.writeDecision(_decision),
+          ),
+          (
+            name: 'writeResult',
+            answered: 1,
+            write: (airlock) async {
+              await airlock.writeDecision(_decision);
+              return airlock.writeResult(
+                _decision,
+                const Ran('ok'),
+                resultAsJson: 'ok',
+              );
+            },
+          ),
+          (
+            name: 'writeFileGrant',
+            answered: 1,
+            write: (airlock) async {
+              await airlock.writeDecision(allowedRead);
+              await airlock.writeFileGrant(
+                allowedRead,
+                Suit.parse('suit-1')!,
+                switch (allowedRead.decision) {
+                  AllowedRead(:final path) => ReadFileRequest(path),
+                  final other => fail('not an allowed read: $other'),
+                },
+              );
+              return null;
+            },
+          ),
+        ];
+
+    for (final (:name, :answered, :write) in writes) {
+      test(
+        '$name gives up its backoff and throws, sending nothing more',
+        () async {
+          final logbook = _DarkAfter(answered);
+          final asleep = Completer<void>();
+          final stop = Completer<void>();
+          final airlock = Airlock(
+            logbook,
+            entryOn: (trajectory, entry) async =>
+                Ran((kind: 'kind', body: 'body')),
+            // A backoff that never ends: only the stop can end the wait.
+            sleep: (duration) {
+              if (!asleep.isCompleted) asleep.complete();
+              return Completer<void>().future;
+            },
+            stopRequested: stop.future,
+          );
+
+          final writing = write(airlock);
+          await asleep.future;
+          stop.complete();
+
+          await expectLater(
+            writing,
+            throwsA(isA<StoppedBeforeTheLogbookAnswered>()),
+          );
+          expect(logbook.calls, answered + 1);
+        },
+      );
+
+      test('$name, failing after the stop, throws without waiting', () async {
+        final logbook = _DarkAfter(answered);
+        final stop = Completer<void>()..complete();
+        final airlock = Airlock(
+          logbook,
+          entryOn: (trajectory, entry) async =>
+              Ran((kind: 'kind', body: 'body')),
+          // Throws rather than returning, so a write that waits anyway
+          // fails here instead of retrying forever.
+          sleep: (duration) => throw StateError('waited after the stop'),
+          stopRequested: stop.future,
+        );
+        await stop.future;
+
+        await expectLater(
+          write(airlock),
+          throwsA(isA<StoppedBeforeTheLogbookAnswered>()),
+        );
+        expect(
+          logbook.calls,
+          answered + 1,
+          reason: 'a write already in hand is still sent once',
+        );
+      });
+    }
+  });
+}
+
+/// A [SendsToTheLogbook] that keeps the first [_answered] entries, then
+/// fails every write after them, as a logbook that went dark would.
+final class _DarkAfter implements SendsToTheLogbook {
+  _DarkAfter(this._answered);
+
+  final int _answered;
+  var calls = 0;
+
+  @override
+  Future<ObjectId> send(
+    String kind,
+    Uint8List body, {
+    ObjectId? previous,
+  }) async {
+    calls++;
+    if (calls <= _answered) return _id('kept $calls');
+    throw const LogbookFailed('socket unreachable');
+  }
 }
