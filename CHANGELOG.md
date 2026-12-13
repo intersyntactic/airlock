@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.13.1
+
+- After a restart catches up, every decision still unanswered is
+  finished in one pass, whatever `AIRLOCK_PROPOSALS_ENABLED` says: a
+  deny is answered `NothingRan`, an untaken allow expires. With the
+  flag set, a decision whose proposal arrived on no live trajectory was
+  left unanswered for good; it is now answered.
+
 ## 0.13.0
 
 Breaking. The airlock carries out nothing: every allow is a decision on
