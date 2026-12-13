@@ -56,8 +56,8 @@ ObjectId _id(String seed) => ObjectId.of(Uint8List.fromList(seed.codeUnits));
 
 Never _unexpected(Reach _) => throw StateError('only a read is proposed here');
 
-/// A refused read, decided the one way a decision is made: [writeResult]
-/// only needs a decision [Airlock.writeDecision] already wrote.
+/// A refused read, decided the one way a decision is made: [Airlock.answerDeny]
+/// only needs a deny [Airlock.writeDecision] already kept.
 final _storedRequest = Uint8List.fromList(
   utf8.encode(
     '${ActionProposedByAgentLoop.kind}\n-\n'
@@ -103,8 +103,14 @@ ObjectId _kept(DecisionWrite written) => switch (written) {
   DecisionRefused(:final reason) => throw StateError(reason.why),
 };
 
+/// The kept deny [written] is; anything else fails the test.
+DenyKept _denied(DecisionWrite written) => switch (written) {
+  final DenyKept denied => denied,
+  _ => throw StateError('expected a kept deny'),
+};
+
 void main() {
-  group('Airlock.writeResult, retrying a failed write', () {
+  group('Airlock.answerDeny, retrying a failed write', () {
     test('retries a LogbookFailed write with backoff until it succeeds, '
         'without ever throwing', () async {
       final sleeps = <Duration>[];
@@ -119,13 +125,7 @@ void main() {
         sleep: (duration) async => sleeps.add(duration),
       );
 
-      final kept = _kept(await airlock.writeDecision(_decision));
-      await airlock.writeResult(
-        _decision,
-        const Ran('ok'),
-        decisionEntry: kept,
-        resultAsJson: 'ok',
-      );
+      await airlock.answerDeny(_denied(await airlock.writeDecision(_decision)));
 
       expect(logbook.calls, 4);
       expect(sleeps.length, 2);
@@ -147,15 +147,10 @@ void main() {
           sleep: (duration) async => sleeps.add(duration),
         );
 
-        final kept = _kept(await airlock.writeDecision(_decision));
+        final denied = _denied(await airlock.writeDecision(_decision));
 
         await expectLater(
-          airlock.writeResult(
-            _decision,
-            const Ran('ok'),
-            decisionEntry: kept,
-            resultAsJson: 'ok',
-          ),
+          airlock.answerDeny(denied),
           throwsA(isA<LogbookRefused>()),
         );
         expect(logbook.calls, 2);
@@ -163,7 +158,7 @@ void main() {
       },
     );
 
-    test('a result too large to keep is answered by a small outcome in its '
+    test('a reason too large to keep is answered by a small outcome in its '
         'place, extending the same decision', () async {
       final logbook = _RecordingLogbook([
         _id('decision'),
@@ -174,15 +169,11 @@ void main() {
       ]);
       final airlock = Airlock(logbook);
 
-      final decisionEntry = _kept(await airlock.writeDecision(_decision));
-      final kept = await airlock.writeResult(
-        _decision,
-        const NothingRan('a very long reason'),
-        decisionEntry: decisionEntry,
-        resultAsJson: null,
+      final kept = await airlock.answerDeny(
+        _denied(await airlock.writeDecision(_decision)),
       );
 
-      expect(kept, isFalse, reason: 'the result itself was not kept');
+      expect(kept, isNull, reason: 'the deny reason itself was not kept');
       expect(logbook.sent, hasLength(3));
       final instead = logbook.sent.last;
       expect(instead.previous, _id('decision'));
@@ -196,16 +187,8 @@ void main() {
         LogbookNotTip(_id('decision')),
       ]);
       final airlock = Airlock(logbook);
-      final kept = _kept(await airlock.writeDecision(_decision));
-      expect(
-        await airlock.writeResult(
-          _decision,
-          const NothingRan('test'),
-          decisionEntry: kept,
-          resultAsJson: null,
-        ),
-        isFalse,
-      );
+      final denied = _denied(await airlock.writeDecision(_decision));
+      expect(await airlock.answerDeny(denied), isNull);
     });
   });
 
@@ -463,12 +446,7 @@ void main() {
         written,
         isA<DecisionKept>().having((k) => k.entry, 'entry', _id('decision')),
       );
-      await airlock.writeResult(
-        _decision,
-        const Ran('ok'),
-        decisionEntry: _kept(written),
-        resultAsJson: 'ok',
-      );
+      await airlock.answerDeny(_denied(written));
 
       expect(sleeps, hasLength(1));
       expect(logbook.sent[1].kind, AirlockDecisionOnAction.kind);
@@ -494,17 +472,11 @@ void main() {
             write: (airlock) => airlock.writeDecision(_decision),
           ),
           (
-            name: 'writeResult',
+            name: 'answerDeny',
             answered: 1,
-            write: (airlock) async {
-              final kept = _kept(await airlock.writeDecision(_decision));
-              return airlock.writeResult(
-                _decision,
-                const Ran('ok'),
-                decisionEntry: kept,
-                resultAsJson: 'ok',
-              );
-            },
+            write: (airlock) async => airlock.answerDeny(
+              _denied(await airlock.writeDecision(_decision)),
+            ),
           ),
           (
             name: 'an expiry',

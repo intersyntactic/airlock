@@ -55,7 +55,7 @@ import 'trajectory.dart';
 /// own `consider`): this type only ever writes what was already decided,
 /// and how a decision no driver answered ended.
 final class Airlock implements DecidesActionsAndWritesToTheLogbook {
-  /// [sleep] is what [writeResult] waits on between retries of a failed
+  /// [sleep] is what each write waits on between retries of a failed
   /// write, the real clock by default — passed in so a test can make it
   /// return at once instead of actually waiting out a backoff.
   ///
@@ -91,12 +91,14 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   @override
   Future<DecisionWrite> writeDecision(AirlockDecisionOnAction decision) async {
     try {
-      return DecisionKept(
-        await _sendUntilKept(
-          AirlockDecisionOnAction.kind,
-          decision.toEntryBody(),
-        ),
+      final entry = await _sendUntilKept(
+        AirlockDecisionOnAction.kind,
+        decision.toEntryBody(),
       );
+      return switch (decision.decision) {
+        final Allow<Object> allow => AllowKept._(decision, entry, allow),
+        final Deny deny => DenyKept._(decision, entry, deny),
+      };
     } on LogbookRefused catch (e, stack) {
       return DecisionRefused(switch (e.reach) {
         RefusalReach.answeredElsewhere => DecisionNotKept.decidedElsewhere,
@@ -183,44 +185,42 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
     }
   }
 
-  /// Writes [result] extending [decisionEntry], the entry [decision] was
-  /// kept as.
+  /// Writes [denied]'s [NothingRan] extending the entry it was kept as.
   ///
-  /// A result answering a proposal is what an action returns, kept in
-  /// the logbook once: [outcomeOfProposedActionToJson], under
+  /// The outcome is [outcomeOfProposedActionToJson], under
   /// [outcomeOfProposedActionKind]: the loop's `propose()` is waiting to
   /// decode exactly that back, and a human line there would leave it
   /// waiting forever instead of failing loudly.
   ///
-  /// A [LogbookFailed] write (the logbook unreachable, or
-  /// no telling whether it landed) retries with backoff until it answers,
-  /// rather than crashing the whole service: retrying this exact write is
-  /// safe even if the first attempt landed, since [LogbookClient.send]
-  /// treats [AlreadyRecorded] as success. A result too large or the wrong
-  /// shape to keep is answered by a small outcome in its place, so the
-  /// loop is still answered. Returns false when [result] is not the
-  /// outcome kept.
+  /// A [LogbookFailed] write (the logbook unreachable, or no telling
+  /// whether it landed) retries with backoff until it answers, rather than
+  /// crashing the whole service: retrying this exact write is safe even if
+  /// the first attempt landed, since [LogbookClient.send] treats
+  /// [AlreadyRecorded] as success. A reason too large or the wrong shape
+  /// to keep is answered by a small outcome in its place, so the loop is
+  /// still answered. Returns null when the deny's own outcome is not the
+  /// one kept.
   @override
-  Future<bool> writeResult(
-    AirlockDecisionOnAction decision,
-    Outcome<Object> result, {
-    required ObjectId decisionEntry,
-    required Object? resultAsJson,
-  }) async {
+  Future<NothingRan?> answerDeny(DenyKept denied) async {
+    final result = NothingRan(denied.deny.why);
     final body = jsonEncode(
-      outcomeOfProposedActionToJson(decision.proposed, resultAsJson),
+      outcomeOfProposedActionToJson(
+        denied.decision.proposed,
+        result.toJson((_) => null),
+      ),
     );
     try {
-      return await _sendOutcome(
+      final kept = await _sendOutcome(
         outcomeOfProposedActionKind,
         utf8.encode(body),
-        previous: decisionEntry,
+        previous: denied.entry,
       );
+      return kept ? result : null;
     } on LogbookRefused catch (e) {
       if (e.reach != RefusalReach.theseBytes) rethrow;
       final why = 'the logbook could not keep its result: ${e.why}';
-      await _answerInstead(decision, decisionEntry, NothingRan(why));
-      return false;
+      await _answerInstead(denied.decision, denied.entry, NothingRan(why));
+      return null;
     }
   }
 
@@ -231,7 +231,7 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// The logbook's tip check makes this mutually exclusive with any other
   /// entry: if a take or an outcome landed first, [extending] is no longer
   /// the tip, and this returns false. A [LogbookFailed] write is retried
-  /// with backoff until it answers, as in [writeResult]. Any refusal
+  /// with backoff until it answers, as in [answerDeny]. Any refusal
   /// throws, `not-yet` among them, which the caller writes again later.
   Future<bool> writeOutcomeExtending({
     required EntryId proposed,
@@ -308,6 +308,43 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
       utf8.encode(jsonEncode(refused.toJson())),
     );
   }
+}
+
+/// What [Airlock.writeDecision] made of a decision: kept as an entry, or
+/// refused for good.
+sealed class DecisionWrite {
+  const DecisionWrite();
+}
+
+/// A [decision] the logbook kept as [entry], which its answer extends.
+/// Only [Airlock.writeDecision] makes one, so the two always belong
+/// together.
+sealed class DecisionKept extends DecisionWrite {
+  const DecisionKept._(this.decision, this.entry);
+
+  final AirlockDecisionOnAction decision;
+  final ObjectId entry;
+}
+
+/// A kept [allow], left for its driver to take until it expires.
+final class AllowKept extends DecisionKept {
+  const AllowKept._(super.decision, super.entry, this.allow) : super._();
+
+  final Allow<Object> allow;
+}
+
+/// A kept [deny], which [Airlock.answerDeny] answers.
+final class DenyKept extends DecisionKept {
+  const DenyKept._(super.decision, super.entry, this.deny) : super._();
+
+  final Deny deny;
+}
+
+/// A decision the logbook will never keep, for [reason].
+final class DecisionRefused extends DecisionWrite {
+  const DecisionRefused(this.reason);
+
+  final DecisionNotKept reason;
 }
 
 /// Thrown by an [Airlock] write that was waiting to retry when a stop was
@@ -1074,10 +1111,10 @@ Future<void> runAirlockService({
         }
         final DecisionNotKept notKept;
         switch (await trajectory.consider(decided)) {
-          case DecisionKept(entry: final kept):
-            if (decided.decision case final Allow<Object> allow) {
-              expireUntaken(entry.id, kept, allow.validUntil);
-            }
+          case AllowKept(entry: final kept, :final allow):
+            expireUntaken(entry.id, kept, allow.validUntil);
+            return;
+          case DenyKept():
             return;
           case DecisionRefused(:final reason):
             notKept = reason;
