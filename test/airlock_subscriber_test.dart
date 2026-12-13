@@ -617,9 +617,9 @@ Future<void> _runService(
   return runAirlockService(
     subscribe:
         subscribe ??
-        () => LogbookReader(
-          harness.readSocketPath!,
-        ).subscribe(kinds: kindsTheAirlockReads),
+        () =>
+            LogbookReader(harness.readSocketPath!)
+                .subscribe(kinds: kindsTheAirlockReads),
     airlock: airlock,
     driversFor: driversFor,
     proposalsEnabled: proposalsEnabled,
@@ -840,7 +840,8 @@ void main() {
     expect(
       ruled,
       0,
-      reason: 'refused as unreadable, never decided and answered for another '
+      reason:
+          'refused as unreadable, never decided and answered for another '
           'reason',
     );
     expect(said, anyElement(contains('proposal unreadable')));
@@ -921,48 +922,51 @@ void main() {
     );
   });
 
-  test('an allow on a trajectory closed before it was written is answered by '
-      'a deny with the reason, so the loop waiting on it is answered', () async {
-    final writer = LogbookWriter(harness.socketPath);
-    final (trajectory, assigned) = await _admitAndAssign(writer);
-    final proposal = await writer.write(
-      Kind.parse(ActionProposedByAgentLoop.kind)!,
-      utf8.encode(
-        jsonEncode({
-          'program': 'read',
-          'place': [0, 0, 0],
-          'input': 'a.txt',
-        }),
-      ),
-      previous: assigned,
-    );
-    final proposedId = switch (proposal) {
-      Written(:final entry) => EntryId.parse(entry.hex)!,
-      _ => fail('the proposal was not kept: $proposal'),
-    };
-    final closed = await writer.write(
-      Kind.trajectoryClosed,
-      utf8.encode(
-        jsonEncode({
-          'decisionFormat': 2,
-          'by': 'person',
-          'trajectory': trajectory.hex,
-          'mission': trajectory.hex,
-          'operator': 'nick',
-          'reason': 'test',
-        }),
-      ),
-    );
-    expect(closed, isA<Written>());
+  test(
+    'an allow on a trajectory closed before it was written is answered by '
+    'a deny with the reason, so the loop waiting on it is answered',
+    () async {
+      final writer = LogbookWriter(harness.socketPath);
+      final (trajectory, assigned) = await _admitAndAssign(writer);
+      final proposal = await writer.write(
+        Kind.parse(ActionProposedByAgentLoop.kind)!,
+        utf8.encode(
+          jsonEncode({
+            'program': 'read',
+            'place': [0, 0, 0],
+            'input': 'a.txt',
+          }),
+        ),
+        previous: assigned,
+      );
+      final proposedId = switch (proposal) {
+        Written(:final entry) => EntryId.parse(entry.hex)!,
+        _ => fail('the proposal was not kept: $proposal'),
+      };
+      final closed = await writer.write(
+        Kind.trajectoryClosed,
+        utf8.encode(
+          jsonEncode({
+            'decisionFormat': 2,
+            'by': 'person',
+            'trajectory': trajectory.hex,
+            'mission': trajectory.hex,
+            'operator': 'nick',
+            'reason': 'test',
+          }),
+        ),
+      );
+      expect(closed, isA<Written>());
 
-    await _runOnceAndDrain(harness, onRead: _grantRead);
+      await _runOnceAndDrain(harness, onRead: _grantRead);
 
-    final answer = await _awaitAnswer(harness, proposedId);
-    expect(answer, isNotNull, reason: 'the loop must get an outcome');
-    final outcome = Program.read.outcomeFromJson(answer!.result);
-    expect(outcome, isA<NothingRan>());
-    expect((outcome as NothingRan).why, contains('its trajectory closed'));
-  });
+      final answer = await _awaitAnswer(harness, proposedId);
+      expect(answer, isNotNull, reason: 'the loop must get an outcome');
+      final outcome = Program.read.outcomeFromJson(answer!.result);
+      expect(outcome, isA<NothingRan>());
+      expect((outcome as NothingRan).why, contains('its trajectory closed'));
+    },
+  );
 
   test('an outcome answers the proposal its chain extends, not the one its '
       'body names', () async {
@@ -2006,9 +2010,8 @@ void main() {
           harness,
           subscribe: () async* {
             yield malformedAssigned;
-            yield* LogbookReader(
-              harness.readSocketPath!,
-            ).subscribe(kinds: kindsTheAirlockReads);
+            yield* LogbookReader(harness.readSocketPath!)
+                .subscribe(kinds: kindsTheAirlockReads);
           },
         ),
       );
@@ -2885,8 +2888,7 @@ void main() {
         newerJudged,
         const CaughtUp(null),
       ]),
-      onCallSettingsChosen: (_, decision) =>
-          noted.add(decision.allowed.choice),
+      onCallSettingsChosen: (_, decision) => noted.add(decision.allowed.choice),
     );
 
     final judged = _entriesOfKind(
@@ -2896,7 +2898,8 @@ void main() {
     expect(
       judged,
       hasLength(1),
-      reason: 'only the older choice is judged by this run: the newer one '
+      reason:
+          'only the older choice is judged by this run: the newer one '
           'already has its judgment in the backlog',
     );
     expect(judged.single.string('choice'), older.id.hex);

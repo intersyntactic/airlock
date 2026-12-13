@@ -311,11 +311,7 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
           return;
         }
         try {
-          await _logbook.send(
-            fileRequestGrantedKind,
-            body,
-            previous: previous,
-          );
+          await _logbook.send(fileRequestGrantedKind, body, previous: previous);
           return;
         } on LogbookFailed {
           await _waitToRetry(attempt);
