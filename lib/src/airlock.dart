@@ -1319,21 +1319,18 @@ Future<void> runAirlockService({
             }
           }
           bufferedChoices.clear();
-          if (proposalsEnabled) {
-            for (final entry in buffered) {
-              await considerUnlessAnswered(entry);
-            }
-          } else {
-            // No proposal reaches considerUnlessAnswered while the gate is
-            // shut, so decisions kept while it was open are finished here.
-            // Answering one runs nothing, so chain ownership doesn't matter.
-            final open = [...decidedUnanswered.entries];
-            decidedUnanswered.clear();
-            for (final MapEntry(key: proposal, value: decision) in open) {
-              await answerOpen(proposal, decision);
-            }
+          for (final entry in buffered) {
+            await considerUnlessAnswered(entry);
           }
           buffered.clear();
+          // Decisions whose proposal was never buffered (the gate shut, or
+          // its trajectory no longer live) are finished here. Answering one
+          // runs nothing, so chain ownership doesn't matter.
+          final open = [...decidedUnanswered.entries];
+          decidedUnanswered.clear();
+          for (final MapEntry(key: proposal, value: decision) in open) {
+            await answerOpen(proposal, decision);
+          }
 
         case Entry(
               :final kind,

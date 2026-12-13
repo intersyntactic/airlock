@@ -252,4 +252,34 @@ void main() {
     expect(sent, [(kind: outcomeOfProposedActionKind, previous: decision.id)]);
     expect(said, contains(contains('denied before a restart, answered now')));
   });
+
+  test('a restart with proposals enabled answers a deny whose proposal is '
+      'on no live trajectory', () async {
+    final (:backlog, :decision) = _decidedRead(
+      taken: false,
+      ruling: const Refuse(RefusedByRules('test')),
+    );
+    final offTrajectory = [
+      for (final entry in backlog)
+        if (entry.kind == Kind.parse(ActionProposedByAgentLoop.kind))
+          Entry(
+            id: entry.id,
+            kind: entry.kind,
+            previous: entry.previous,
+            trajectory: null,
+            recorded: entry.recorded,
+          )
+        else
+          entry,
+    ];
+
+    final (:sent, :said) = await _runOver(
+      offTrajectory,
+      proposalsEnabled: true,
+    );
+
+    expect(said, contains(contains('on no live trajectory, skipping')));
+    expect(sent, [(kind: outcomeOfProposedActionKind, previous: decision.id)]);
+    expect(said, contains(contains('denied before a restart, answered now')));
+  });
 }
