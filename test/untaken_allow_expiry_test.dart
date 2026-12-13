@@ -51,11 +51,11 @@ final class _RecordsSends implements SendsToTheLogbook {
 }
 
 /// A backlog holding one trajectory, a read proposed on it, and the
-/// airlock's allow of that read, whose `validUntil` has passed: what a
-/// restart reads when it stopped before the allow's expiry. With [taken],
-/// a driver's take extends the allow. A [ruling] that refuses makes it a
-/// deny no outcome followed instead.
-({List<Entry> backlog, Entry decision}) _allowedRead({
+/// airlock's decision on that read with nothing after it: by default an
+/// allow whose `validUntil` has passed, what a restart reads when it
+/// stopped before the allow's expiry. With [taken], a driver's take
+/// extends the allow. A [ruling] that refuses makes it a deny instead.
+({List<Entry> backlog, Entry decision}) _decidedRead({
   required bool taken,
   ReadRuling ruling = const GrantRead(by: null),
 }) {
@@ -204,7 +204,7 @@ void main() {
       test(
         'expires it, extending the decision, when no driver took it',
         () async {
-          final (:backlog, :decision) = _allowedRead(taken: false);
+          final (:backlog, :decision) = _decidedRead(taken: false);
 
           final (:sent, :said) = await _runOver(
             backlog,
@@ -222,7 +222,7 @@ void main() {
       );
 
       test('leaves it to the driver that took it, writing nothing', () async {
-        final (:backlog, decision: _) = _allowedRead(taken: true);
+        final (:backlog, decision: _) = _decidedRead(taken: true);
 
         final (:sent, :said) = await _runOver(
           backlog,
@@ -242,7 +242,7 @@ void main() {
 
   test('a restart with proposals disabled answers a deny a crash left '
       'unanswered', () async {
-    final (:backlog, :decision) = _allowedRead(
+    final (:backlog, :decision) = _decidedRead(
       taken: false,
       ruling: const Refuse(RefusedByRules('test')),
     );
