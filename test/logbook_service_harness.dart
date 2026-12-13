@@ -48,11 +48,13 @@ final class LogbookServiceHarness {
   /// answers [LogbookService.start]'s own check that
   /// `users-assigned-to-trajectory` names real users — a map of made-up
   /// uids for the loop/suit names a test writes, rather than real OS
-  /// accounts.
+  /// accounts. [now] is the service's own clock, which decides `not-yet`
+  /// and `expired` against an allow's `valid-until`.
   static Future<LogbookServiceHarness> start(
     List<String> kinds, {
     bool withReadSocket = false,
     UserId? Function(String user)? uidOf,
+    DateTime Function() now = DateTime.now,
   }) async {
     final dir = Directory.systemTemp.createTempSync('logbook_service_test_');
     final me = Process.runSync('id', ['-un']).stdout.toString().trim();
@@ -78,6 +80,7 @@ final class LogbookServiceHarness {
       File(socketPath),
       readSocket: readSocketPath == null ? null : File(readSocketPath),
       uidOf: uidOf ?? _uidOfUser,
+      now: now,
     );
 
     return LogbookServiceHarness._(

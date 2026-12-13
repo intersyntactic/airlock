@@ -123,8 +123,7 @@ Future<AirlockRefusalOfUndecidedEntry> _refusalWhenDecisionIsRefused(
       yield const CaughtUp(null);
       yield proposal;
     },
-    airlock: Airlock(sends, entryOn: entryIndex.entryOn),
-    driversFor: (_) => (files: null, programs: null, web: null, model: null),
+    airlock: Airlock(sends),
     proposalsEnabled: true,
     entryIndex: entryIndex,
     writeRefusal: (refusal) async => refused.complete(refusal),
@@ -251,8 +250,7 @@ void main() {
         yield first;
         yield second;
       },
-      airlock: Airlock(_SendsNowhere(), entryOn: entryIndex.entryOn),
-      driversFor: (_) => (files: null, programs: null, web: null, model: null),
+      airlock: Airlock(_SendsNowhere()),
       proposalsEnabled: true,
       entryIndex: entryIndex,
       writeRefusal: (refusal) async {

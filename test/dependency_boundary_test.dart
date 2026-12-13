@@ -96,4 +96,36 @@ void main() {
     }
     expect(violations, isEmpty);
   });
+
+  test('is_logbook, the logbook service the tests start, is a dev '
+      'dependency only, and nothing under lib/ or bin/ imports it', () {
+    // cast-ok: pubspec.yaml's own top level is always a map.
+    final pubspec =
+        loadYaml(File('pubspec.yaml').readAsStringSync()) as YamlMap;
+    final dependencies = pubspec['dependencies'];
+    expect(
+      dependencies is YamlMap && dependencies.containsKey('is_logbook'),
+      isFalse,
+      reason: 'the airlock reaches the logbook through is_logbook_client',
+    );
+
+    final violations = <String>[];
+    for (final dir in ['lib', 'bin']) {
+      for (final file in Directory(
+        dir,
+      ).listSync(recursive: true).whereType<File>()) {
+        if (!file.path.endsWith('.dart')) continue;
+        for (final literal in _directiveUris(file.readAsStringSync())) {
+          final target = literal.stringValue;
+          if (target == null) continue;
+          final uri = Uri.parse(target);
+          if (uri.scheme == 'package' &&
+              uri.pathSegments.first == 'is_logbook') {
+            violations.add('${file.path}: $target');
+          }
+        }
+      }
+    }
+    expect(violations, isEmpty);
+  });
 }
