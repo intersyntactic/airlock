@@ -60,14 +60,25 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// [sleep] is what [writeResult] waits on between retries of a failed
   /// write, the real clock by default — passed in so a test can make it
   /// return at once instead of actually waiting out a backoff.
+  ///
+  /// [stopRequested] completes when the service is asked to stop. A write
+  /// the logbook is not answering then stops retrying and throws
+  /// [StoppedBeforeTheLogbookAnswered], which leaves it as a crash would.
+  /// Pass the same signal [runAirlockService] drains on. Null means
+  /// nothing stops the retries.
   Airlock(
     this._logbook, {
     required this._entryOn,
     this._sleep = _delay,
     this._now = _readTheSystemClock,
-  });
+    Future<void>? stopRequested,
+  }) : _stopRequested = stopRequested {
+    stopRequested?.then((_) => _stopSeen = true);
+  }
 
   final SendsToTheLogbook _logbook;
+  final Future<void>? _stopRequested;
+  var _stopSeen = false;
 
   /// Reads the time a grant's retries stop at, its allow's `validUntil`.
   final DateTime Function() _now;
@@ -132,6 +143,19 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
     }
   }
 
+  /// Waits out the backoff before the [attempt]th retry of a failed write,
+  /// or throws [StoppedBeforeTheLogbookAnswered] once a stop is requested,
+  /// whichever comes first.
+  Future<void> _waitToRetry(int attempt) async {
+    final stop = _stopRequested;
+    if (!_stopSeen) {
+      await (stop == null
+          ? _sleep(_backoff(attempt))
+          : Future.any([_sleep(_backoff(attempt)), stop]));
+    }
+    if (_stopSeen) throw const StoppedBeforeTheLogbookAnswered();
+  }
+
   /// Sends [body] once, retrying a [LogbookFailed] write with backoff
   /// until it is kept: the same bytes sent again are kept once. Throws any
   /// refusal.
@@ -140,7 +164,7 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
       try {
         return await _logbook.send(kind, body);
       } on LogbookFailed {
-        await _sleep(_backoff(attempt));
+        await _waitToRetry(attempt);
       }
     }
   }
@@ -187,7 +211,7 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
         if (e.reach == RefusalReach.answeredElsewhere) return false;
         rethrow;
       } on LogbookFailed {
-        await _sleep(_backoff(attempt));
+        await _waitToRetry(attempt);
       }
     }
   }
@@ -289,7 +313,7 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
           );
           return;
         } on LogbookFailed {
-          await _sleep(_backoff(attempt));
+          await _waitToRetry(attempt);
         }
       }
     } on LogbookNotTip {
@@ -406,6 +430,18 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
       utf8.encode(jsonEncode(refused.toJson())),
     );
   }
+}
+
+/// Thrown by an [Airlock] write that was waiting to retry when a stop was
+/// requested. The write may or may not have landed. A restart reads the
+/// logbook and answers whatever it left unanswered.
+final class StoppedBeforeTheLogbookAnswered implements Exception {
+  const StoppedBeforeTheLogbookAnswered();
+
+  @override
+  String toString() =>
+      'StoppedBeforeTheLogbookAnswered: a stop was requested while a write '
+      'was waiting to retry';
 }
 
 /// A historical entry [runAirlockService] skipped instead of crashing on,
@@ -868,6 +904,11 @@ final class _Buffered {
 ///
 /// An allow is valid for [allowValidFor] from the time [now] gives when it
 /// is decided.
+///
+/// Returns once [drainOn] fires and the entry in hand is finished, or once
+/// the subscription ends. Throws [StoppedBeforeTheLogbookAnswered] when the
+/// entry in hand was waiting on a write the logbook wasn't answering and
+/// the [Airlock] given the same stop signal gave up on it.
 Future<void> runAirlockService({
   required Stream<Subscribed> Function() subscribe,
   required DecidesActionsAndWritesToTheLogbook airlock,

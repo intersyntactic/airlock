@@ -66,9 +66,14 @@ Future<void> main() async {
 
   final entryIndex = EntryIndex();
   final grants = GrantsReaches(modelDriversBySignIn: modelDriversByName);
+  // One SIGTERM watch for both: the service stops taking new entries, and a
+  // write the logbook isn't answering stops retrying. `first` ends the
+  // watch, so a second SIGTERM ends the process at once.
+  final stopRequested = ProcessSignal.sigterm.watch().first.then((_) {});
   final airlock = Airlock(
     LogbookClient(logbookSocket),
     entryOn: entryIndex.entryOn,
+    stopRequested: stopRequested,
   );
 
   final proposalsEnabled = switch (
@@ -81,44 +86,54 @@ Future<void> main() async {
     'airlock service: subscribing to $logbookReadSocket '
     '(proposals ${proposalsEnabled ? 'enabled' : 'disabled'})',
   );
-  await runAirlockService(
-    subscribe: () =>
-        LogbookReader(logbookReadSocket).subscribe(kinds: kindsTheAirlockReads),
-    airlock: airlock,
-    // The airlock reaches no driver yet: an allowed action is decided and
-    // written, and nothing carries it out until dispatch through the
-    // logbook is built.
-    driversFor: (suit) => (files: null, programs: null, web: null, model: null),
-    proposalsEnabled: proposalsEnabled,
-    entryIndex: entryIndex,
-    writeRefusal: airlock.writeRefusal,
-    writeLogbookEntry: airlock.writeLogbookEntry,
-    writeOutcomeExtending: airlock.writeOutcomeExtending,
-    say: stderr.writeln,
-    onTrajectoryStarted: (trajectory, at, makeup, admission, replyEndpoint) =>
-        grants.noteTrajectoryStart(
-          trajectory,
-          at: at,
-          makeup: makeup,
-          admission: admission,
-          replyEndpoint: replyEndpoint,
-        ),
-    onRulesVersion: grants.noteRulesVersion,
-    onCallSettingsChosen: grants.noteAllowedCallSettingsChoice,
-    writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-    writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-    modelDriverOf: grants.modelDriverOf,
-    onRead: grants.onRead,
-    onWrite: grants.onWrite,
-    onStart: grants.onStart,
-    onWebRequests: grants.onWebRequests,
-    onFetch: grants.onFetch,
-    onModelCall: grants.onModelCall,
-    onReply: grants.onReply,
-    webAddressReplies: const TeamsReplyRequests(),
-    // No writer wired for pinned-body replies yet: when one is, build its
-    // collection as `PinnedBodyReplyWriters.of(writers) ?? (throw
-    // StateError('two reply writers claim one address'))` — a collision
-    // must stop the service, not silently turn pinned replies off.
-  );
+  try {
+    await runAirlockService(
+      drainOn: stopRequested.asStream(),
+      subscribe: () =>
+          LogbookReader(logbookReadSocket)
+              .subscribe(kinds: kindsTheAirlockReads),
+      airlock: airlock,
+      // The airlock reaches no driver yet: an allowed action is decided and
+      // written, and nothing carries it out until dispatch through the
+      // logbook is built.
+      driversFor: (suit) =>
+          (files: null, programs: null, web: null, model: null),
+      proposalsEnabled: proposalsEnabled,
+      entryIndex: entryIndex,
+      writeRefusal: airlock.writeRefusal,
+      writeLogbookEntry: airlock.writeLogbookEntry,
+      writeOutcomeExtending: airlock.writeOutcomeExtending,
+      say: stderr.writeln,
+      onTrajectoryStarted: (trajectory, at, makeup, admission, replyEndpoint) =>
+          grants.noteTrajectoryStart(
+            trajectory,
+            at: at,
+            makeup: makeup,
+            admission: admission,
+            replyEndpoint: replyEndpoint,
+          ),
+      onRulesVersion: grants.noteRulesVersion,
+      onCallSettingsChosen: grants.noteAllowedCallSettingsChoice,
+      writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
+      writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+      modelDriverOf: grants.modelDriverOf,
+      onRead: grants.onRead,
+      onWrite: grants.onWrite,
+      onStart: grants.onStart,
+      onWebRequests: grants.onWebRequests,
+      onFetch: grants.onFetch,
+      onModelCall: grants.onModelCall,
+      onReply: grants.onReply,
+      webAddressReplies: const TeamsReplyRequests(),
+      // No writer wired for pinned-body replies yet: when one is, build its
+      // collection as `PinnedBodyReplyWriters.of(writers) ?? (throw
+      // StateError('two reply writers claim one address'))` — a collision
+      // must stop the service, not silently turn pinned replies off.
+    );
+  } on StoppedBeforeTheLogbookAnswered {
+    stderr.writeln(
+      'airlock service: stopped while the logbook was not answering a '
+      'write; the next start answers what it left',
+    );
+  }
 }
