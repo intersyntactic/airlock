@@ -53,8 +53,12 @@ final class _RecordsSends implements SendsToTheLogbook {
 /// A backlog holding one trajectory, a read proposed on it, and the
 /// airlock's allow of that read, whose `validUntil` has passed: what a
 /// restart reads when it stopped before the allow's expiry. With [taken],
-/// a driver's take extends the allow.
-({List<Entry> backlog, Entry decision}) _allowedRead({required bool taken}) {
+/// a driver's take extends the allow. A [ruling] that refuses makes it a
+/// deny no outcome followed instead.
+({List<Entry> backlog, Entry decision}) _allowedRead({
+  required bool taken,
+  ReadRuling ruling = const GrantRead(by: null),
+}) {
   final rulesVersion = _entry(
     'rules-version',
     null,
@@ -121,7 +125,7 @@ final class _RecordsSends implements SendsToTheLogbook {
       validUntil: DateTime.utc(2000),
       blocked: const <BlockingEntry>{},
       modelDriverOf: (_) => null,
-      onRead: (_) => const GrantRead(by: null),
+      onRead: (_) => ruling,
       onWrite: _notProposed,
       onStart: _notProposed,
       onWebRequests: _notProposed,
@@ -155,6 +159,7 @@ final class _RecordsSends implements SendsToTheLogbook {
 Future<({List<({String kind, ObjectId? previous})> sent, List<String> said})>
 _runOver(
   List<Entry> backlog, {
+  required bool proposalsEnabled,
   Duration settle = const Duration(milliseconds: 200),
 }) async {
   final sends = _RecordsSends();
@@ -168,7 +173,7 @@ _runOver(
       await Completer<void>().future;
     },
     airlock: airlock,
-    proposalsEnabled: true,
+    proposalsEnabled: proposalsEnabled,
     entryIndex: EntryIndex(),
     writeRefusal: airlock.writeRefusal,
     writeLogbookEntry: airlock.writeLogbookEntry,
@@ -193,31 +198,58 @@ _runOver(
 }
 
 void main() {
-  group('a restart reading an allow whose validUntil has passed', () {
-    test(
-      'expires it, extending the decision, when no driver took it',
-      () async {
-        final (:backlog, :decision) = _allowedRead(taken: false);
+  for (final proposalsEnabled in [true, false]) {
+    group('a restart reading an allow whose validUntil has passed, with '
+        'proposals ${proposalsEnabled ? 'enabled' : 'disabled'}', () {
+      test(
+        'expires it, extending the decision, when no driver took it',
+        () async {
+          final (:backlog, :decision) = _allowedRead(taken: false);
 
-        final (:sent, :said) = await _runOver(backlog);
+          final (:sent, :said) = await _runOver(
+            backlog,
+            proposalsEnabled: proposalsEnabled,
+          );
 
-        expect(sent, [
-          (kind: outcomeOfProposedActionKind, previous: decision.id),
-        ]);
+          expect(sent, [
+            (kind: outcomeOfProposedActionKind, previous: decision.id),
+          ]);
+          expect(
+            said,
+            contains(contains('no driver took it, answered as expired')),
+          );
+        },
+      );
+
+      test('leaves it to the driver that took it, writing nothing', () async {
+        final (:backlog, decision: _) = _allowedRead(taken: true);
+
+        final (:sent, :said) = await _runOver(
+          backlog,
+          proposalsEnabled: proposalsEnabled,
+        );
+
+        expect(sent, isEmpty);
         expect(
           said,
-          contains(contains('no driver took it, answered as expired')),
+          proposalsEnabled
+              ? contains(contains('taken by its driver'))
+              : isNot(contains(contains('expired'))),
         );
-      },
+      });
+    });
+  }
+
+  test('a restart with proposals disabled answers a deny a crash left '
+      'unanswered', () async {
+    final (:backlog, :decision) = _allowedRead(
+      taken: false,
+      ruling: const Refuse(RefusedByRules('test')),
     );
 
-    test('leaves it to the driver that took it, writing nothing', () async {
-      final (:backlog, decision: _) = _allowedRead(taken: true);
+    final (:sent, :said) = await _runOver(backlog, proposalsEnabled: false);
 
-      final (:sent, :said) = await _runOver(backlog);
-
-      expect(sent, isEmpty);
-      expect(said, contains(contains('taken by its driver')));
-    });
+    expect(sent, [(kind: outcomeOfProposedActionKind, previous: decision.id)]);
+    expect(said, contains(contains('denied before a restart, answered now')));
   });
 }

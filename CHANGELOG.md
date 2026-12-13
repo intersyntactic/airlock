@@ -16,7 +16,9 @@ is_logbook_client ^0.12.0, is_logbook_format ^0.5.2 and checked_json
 - A restart arms the expiry again for every allow it reads back with
   nothing extending it, from that allow's own `validUntil`, and leaves a
   taken allow to its driver. It no longer answers an allow
-  `StoppedPartway`.
+  `StoppedPartway`. With `AIRLOCK_PROPOSALS_ENABLED` unset it still
+  finishes every decision it reads back unanswered: it expires each
+  untaken allow and answers each deny.
 - Reads `take`, and no longer reads `model-request`, `model-request-piece`,
   `file-request-granted`, `file-driver-serving`, `file-driver-stopped` or
   `file-request-taken`. Never writes `file-request-granted`.

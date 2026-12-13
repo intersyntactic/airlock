@@ -1172,6 +1172,32 @@ Future<void> runAirlockService({
     }
   }
 
+  // Finishes [open], a decision on [proposal] that no outcome or take
+  // followed before a restart: a deny is answered now, an allow expired
+  // if no driver takes it in time.
+  Future<void> answerOpen(EntryId proposal, _OpenDecision open) async {
+    switch (open) {
+      case _OpenDeny(:final decision, :final why):
+        final answeredNow = await writeOutcomeExtending(
+          proposed: proposal,
+          extending: decision,
+          result: NothingRan(why),
+        );
+        answered.add(proposal);
+        say(
+          answeredNow
+              ? '${proposal.hex}: denied before a restart, answered now'
+              : '${proposal.hex}: denied before a restart, answered elsewhere',
+        );
+      case _OpenAllow(:final decision, :final validUntil):
+        say(
+          '${proposal.hex}: allowed before a restart and not yet taken, '
+          'expiring it if no driver takes it',
+        );
+        expireUntaken(proposal, decision, validUntil);
+    }
+  }
+
   // Every proposal goes through here once the backlog is in: skipped if
   // already answered, finished if it was decided but never answered,
   // decided otherwise.
@@ -1187,24 +1213,8 @@ Future<void> runAirlockService({
     switch (decidedUnanswered.remove(entry.id)) {
       case null:
         await consider(entry);
-      case _OpenDeny(:final decision, :final why):
-        final answeredNow = await writeOutcomeExtending(
-          proposed: entry.id,
-          extending: decision,
-          result: NothingRan(why),
-        );
-        answered.add(entry.id);
-        say(
-          answeredNow
-              ? '${entry.id.hex}: denied before a restart, answered now'
-              : '${entry.id.hex}: denied before a restart, answered elsewhere',
-        );
-      case _OpenAllow(:final decision, :final validUntil):
-        say(
-          '${entry.id.hex}: allowed before a restart and not yet taken, '
-          'expiring it if no driver takes it',
-        );
-        expireUntaken(entry.id, decision, validUntil);
+      case final open && (_OpenDeny() || _OpenAllow()):
+        await answerOpen(entry.id, open);
     }
   }
 
@@ -1312,6 +1322,15 @@ Future<void> runAirlockService({
           if (proposalsEnabled) {
             for (final entry in buffered) {
               await considerUnlessAnswered(entry);
+            }
+          } else {
+            // No proposal reaches considerUnlessAnswered while the gate is
+            // shut, so decisions kept while it was open are finished here.
+            // Answering one runs nothing, so chain ownership doesn't matter.
+            final open = [...decidedUnanswered.entries];
+            decidedUnanswered.clear();
+            for (final MapEntry(key: proposal, value: decision) in open) {
+              await answerOpen(proposal, decision);
             }
           }
           buffered.clear();
