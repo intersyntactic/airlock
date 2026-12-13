@@ -7,6 +7,7 @@ library;
 import 'dart:async';
 
 import 'package:is_airlock_api/is_airlock_api.dart';
+import 'package:is_content_id/is_content_id.dart' show ObjectId;
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart';
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
 import 'package:is_pool_user_vocabulary/is_pool_user_vocabulary.dart' show Suit;
@@ -17,30 +18,45 @@ import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
 /// Writes what the airlock decided about an action, and how a decision with
 /// no driver's answer ended, to the logbook.
 abstract interface class DecidesActionsAndWritesToTheLogbook {
-  /// Keeps [decision] in the logbook, returning null. A driver can take an
-  /// allow only once it is kept.
+  /// Keeps [decision] in the logbook, returning the entry it is kept as. A
+  /// driver can take an allow only once it is kept.
   ///
   /// Returns why not instead when the logbook will never keep this
   /// decision. Any other error thrown here ends the call.
-  Future<DecisionNotKept?> writeDecision(AirlockDecisionOnAction decision);
+  Future<DecisionWrite> writeDecision(AirlockDecisionOnAction decision);
 
   /// Keeps [result], which [resultAsJson] holds as its program's codec
-  /// writes it, as the outcome extending [decision]: a deny's
+  /// writes it, as the outcome on [decision]'s proposal extending
+  /// [decisionEntry], the entry [writeDecision] kept it as: a deny's
   /// [NothingRan]. The continuation sees [result] only once it is kept; an
   /// error thrown here ends the call. Returns false when another outcome
   /// answers the proposal instead.
   Future<bool> writeResult(
     AirlockDecisionOnAction decision,
     Outcome<Object> result, {
+    required ObjectId decisionEntry,
     required Object? resultAsJson,
   });
+}
 
-  /// Answers [decision], an allow no driver has taken, with [allowExpired]
-  /// extending it. Returns false when another entry extends it first,
-  /// which is a driver's take. Throws `LogbookRefused` with
-  /// `RefusalReach.tooEarly` while the logbook's clock has not passed the
-  /// allow's `validUntil`, so the caller writes it again later.
-  Future<bool> writeExpired(AirlockDecisionOnAction decision);
+/// What [DecidesActionsAndWritesToTheLogbook.writeDecision] made of a
+/// decision: kept as an entry, or refused for good.
+sealed class DecisionWrite {
+  const DecisionWrite();
+}
+
+/// A decision the logbook kept as [entry], which its answer extends.
+final class DecisionKept extends DecisionWrite {
+  const DecisionKept(this.entry);
+
+  final ObjectId entry;
+}
+
+/// A decision the logbook will never keep, for [reason].
+final class DecisionRefused extends DecisionWrite {
+  const DecisionRefused(this.reason);
+
+  final DecisionNotKept reason;
 }
 
 /// The answer to an allow no driver took before its `validUntil` passed.
@@ -105,29 +121,28 @@ final class Trajectory {
   /// [decided], already decided by `is_airlock_api`'s
   /// [ProposalToDecide.decided], written to the logbook. A deny is
   /// answered here with [NothingRan]. An allow is left for its driver to
-  /// take; the caller expires it if none does.
+  /// take; the caller expires it if none does, extending the entry it was
+  /// kept as.
   ///
-  /// Returns null, or why the logbook will never keep a decision on this
-  /// proposal; then nothing more is written.
-  Future<DecisionNotKept?> consider(AirlockDecisionOnAction decided) async {
-    if (await _airlock.writeDecision(decided) case final refused?) {
-      return refused;
-    }
-    _decisions.add(decided);
-    switch (decided.decision) {
-      case Deny(:final why):
+  /// Returns what the logbook made of [decided]; when it refused it,
+  /// nothing more is written.
+  Future<DecisionWrite> consider(AirlockDecisionOnAction decided) async {
+    final written = await _airlock.writeDecision(decided);
+    if (written case DecisionKept(:final entry)) {
+      _decisions.add(decided);
+      if (decided.decision case Deny(:final why)) {
         final Outcome<Object> result = NothingRan(why);
         if (await _airlock.writeResult(
           decided,
           result,
+          decisionEntry: entry,
           resultAsJson: result.toJson((_) => null),
         )) {
           _results.add((decision: decided, result: result));
         }
-      case Allow():
-        break;
+      }
     }
-    return null;
+    return written;
   }
 }
 

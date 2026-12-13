@@ -97,6 +97,12 @@ AirlockDecisionOnAction _decided({
 
 final _decision = _decided();
 
+/// The entry [written] was kept as; a refusal fails the test.
+ObjectId _kept(DecisionWrite written) => switch (written) {
+  DecisionKept(:final entry) => entry,
+  DecisionRefused(:final reason) => throw StateError(reason.why),
+};
+
 void main() {
   group('Airlock.writeResult, retrying a failed write', () {
     test('retries a LogbookFailed write with backoff until it succeeds, '
@@ -113,8 +119,13 @@ void main() {
         sleep: (duration) async => sleeps.add(duration),
       );
 
-      await airlock.writeDecision(_decision);
-      await airlock.writeResult(_decision, const Ran('ok'), resultAsJson: 'ok');
+      final kept = _kept(await airlock.writeDecision(_decision));
+      await airlock.writeResult(
+        _decision,
+        const Ran('ok'),
+        decisionEntry: kept,
+        resultAsJson: 'ok',
+      );
 
       expect(logbook.calls, 4);
       expect(sleeps.length, 2);
@@ -136,10 +147,15 @@ void main() {
           sleep: (duration) async => sleeps.add(duration),
         );
 
-        await airlock.writeDecision(_decision);
+        final kept = _kept(await airlock.writeDecision(_decision));
 
         await expectLater(
-          airlock.writeResult(_decision, const Ran('ok'), resultAsJson: 'ok'),
+          airlock.writeResult(
+            _decision,
+            const Ran('ok'),
+            decisionEntry: kept,
+            resultAsJson: 'ok',
+          ),
           throwsA(isA<LogbookRefused>()),
         );
         expect(logbook.calls, 2);
@@ -158,10 +174,11 @@ void main() {
       ]);
       final airlock = Airlock(logbook);
 
-      await airlock.writeDecision(_decision);
+      final decisionEntry = _kept(await airlock.writeDecision(_decision));
       final kept = await airlock.writeResult(
         _decision,
         const NothingRan('a very long reason'),
+        decisionEntry: decisionEntry,
         resultAsJson: null,
       );
 
@@ -179,11 +196,12 @@ void main() {
         LogbookNotTip(_id('decision')),
       ]);
       final airlock = Airlock(logbook);
-      await airlock.writeDecision(_decision);
+      final kept = _kept(await airlock.writeDecision(_decision));
       expect(
         await airlock.writeResult(
           _decision,
           const NothingRan('test'),
+          decisionEntry: kept,
           resultAsJson: null,
         ),
         isFalse,
@@ -191,7 +209,7 @@ void main() {
     });
   });
 
-  group('Airlock.writeExpired', () {
+  group('Airlock.writeOutcomeExtending, expiring an untaken allow', () {
     test(
       'answers an untaken allow NothingRan, extending its decision',
       () async {
@@ -199,8 +217,15 @@ void main() {
         final decision = _decided(ruling: const GrantRead(by: null));
         final airlock = Airlock(logbook);
 
-        await airlock.writeDecision(decision);
-        expect(await airlock.writeExpired(decision), isTrue);
+        final kept = _kept(await airlock.writeDecision(decision));
+        expect(
+          await airlock.writeOutcomeExtending(
+            proposed: decision.proposed,
+            extending: kept,
+            result: allowExpired,
+          ),
+          isTrue,
+        );
 
         final expired = logbook.sent.last;
         expect(expired.kind, outcomeOfProposedActionKind);
@@ -214,19 +239,6 @@ void main() {
       },
     );
 
-    test('returns false when a take already extends the decision', () async {
-      final logbook = _ScriptedLogbook([
-        _id('decision'),
-        LogbookNotTip(_id('decision')),
-      ]);
-      final decision = _decided(ruling: const GrantRead(by: null));
-      final airlock = Airlock(logbook);
-
-      await airlock.writeDecision(decision);
-      expect(await airlock.writeExpired(decision), isFalse);
-      expect(logbook.calls, 2);
-    });
-
     test('rethrows not-yet as too early, and writes the same expiry when '
         'called again', () async {
       final logbook = _RecordingLogbook([
@@ -236,10 +248,15 @@ void main() {
       ]);
       final decision = _decided(ruling: const GrantRead(by: null));
       final airlock = Airlock(logbook);
+      final kept = _kept(await airlock.writeDecision(decision));
+      Future<bool> expire() => airlock.writeOutcomeExtending(
+        proposed: decision.proposed,
+        extending: kept,
+        result: allowExpired,
+      );
 
-      await airlock.writeDecision(decision);
       await expectLater(
-        airlock.writeExpired(decision),
+        expire(),
         throwsA(
           isA<LogbookRefused>().having(
             (e) => e.reach,
@@ -248,7 +265,7 @@ void main() {
           ),
         ),
       );
-      expect(await airlock.writeExpired(decision), isTrue);
+      expect(await expire(), isTrue);
       expect(logbook.sent[2].previous, _id('decision'));
       expect(logbook.sent[2].body, logbook.sent[1].body);
     });
@@ -278,7 +295,10 @@ void main() {
           'rather than throwing', () async {
         final returned = await airlockAnswering(LogbookRefused(refusal))
             .writeDecision(_decision);
-        expect(returned, notKept);
+        expect(
+          returned,
+          isA<DecisionRefused>().having((r) => r.reason, 'reason', notKept),
+        );
       });
     }
 
@@ -438,8 +458,17 @@ void main() {
         sleep: (duration) async => sleeps.add(duration),
       );
 
-      expect(await airlock.writeDecision(_decision), isNull);
-      await airlock.writeResult(_decision, const Ran('ok'), resultAsJson: 'ok');
+      final written = await airlock.writeDecision(_decision);
+      expect(
+        written,
+        isA<DecisionKept>().having((k) => k.entry, 'entry', _id('decision')),
+      );
+      await airlock.writeResult(
+        _decision,
+        const Ran('ok'),
+        decisionEntry: _kept(written),
+        resultAsJson: 'ok',
+      );
 
       expect(sleeps, hasLength(1));
       expect(logbook.sent[1].kind, AirlockDecisionOnAction.kind);
@@ -468,20 +497,25 @@ void main() {
             name: 'writeResult',
             answered: 1,
             write: (airlock) async {
-              await airlock.writeDecision(_decision);
+              final kept = _kept(await airlock.writeDecision(_decision));
               return airlock.writeResult(
                 _decision,
                 const Ran('ok'),
+                decisionEntry: kept,
                 resultAsJson: 'ok',
               );
             },
           ),
           (
-            name: 'writeExpired',
+            name: 'an expiry',
             answered: 1,
             write: (airlock) async {
-              await airlock.writeDecision(allowedRead);
-              return airlock.writeExpired(allowedRead);
+              final kept = _kept(await airlock.writeDecision(allowedRead));
+              return airlock.writeOutcomeExtending(
+                proposed: allowedRead.proposed,
+                extending: kept,
+                result: allowExpired,
+              );
             },
           ),
         ];

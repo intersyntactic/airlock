@@ -24,8 +24,13 @@ is_logbook_client ^0.12.0, is_logbook_format ^0.5.2 and checked_json
   `entryOn` and `writeFileGrant`, `fileRequestGrantedKind`,
   `fileRequestGrantedToJson`, `Underway`, and `EntryIndex`'s stored
   bodies and `entryOn`. `Trajectory` takes only its id, writer and suit.
-  New: `DecidesActionsAndWritesToTheLogbook.writeExpired`, `allowExpired`,
-  and `runAirlockService`'s `sleep`.
+  `DecidesActionsAndWritesToTheLogbook.writeDecision` returns a
+  `DecisionWrite`: `DecisionKept` with the entry the decision was kept as,
+  which `writeResult` now takes as `decisionEntry`, or `DecisionRefused`
+  with its `DecisionNotKept` reason. `Trajectory.consider` returns the
+  same. New: `allowExpired`, and `runAirlockService`'s `startTimer`, whose
+  waiting expiries are cancelled when the service returns, so none keeps
+  the process alive after a stop.
 - A model call's request is checked to be on its trajectory by the model
   driver that runs it, no longer by the airlock.
 - `TrajectoryMakeup` is read with `ProposalCheck.none`: each proposal a

@@ -393,7 +393,7 @@ void main() {
       final before = _entries(harness.journalDir).length;
 
       final decided = await _decide(on, jsonEncode(proposal));
-      expect(await trajectory.consider(decided), isNull);
+      expect(await trajectory.consider(decided), isA<DecisionKept>());
 
       expect(kindsAfter(before), [
         ActionProposedByAgentLoop.kind,

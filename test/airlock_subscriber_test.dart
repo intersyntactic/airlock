@@ -446,8 +446,8 @@ void _sayNothing(String _) {}
 /// [subscribe] says otherwise, reading the kinds production reads
 /// ([kindsTheAirlockReads]): every read granted unless [onRead] says
 /// otherwise, and every model call refused unless [onModelCall] says
-/// otherwise. [now] dates each allow's `validUntil`, and [sleep] is what
-/// an expiry waits on. It drains only when [drainOn] fires.
+/// otherwise. [now] dates each allow's `validUntil`, and [startTimer] is
+/// what an expiry waits on. It drains only when [drainOn] fires.
 Future<void> _runService(
   LogbookServiceHarness harness, {
   Stream<Subscribed> Function()? subscribe,
@@ -473,16 +473,16 @@ Future<void> _runService(
   SendsToTheLogbook? sends,
   Duration allowValidFor = const Duration(minutes: 5),
   DateTime Function() now = DateTime.now,
-  Future<void> Function(Duration duration)? sleep,
+  Timer Function(Duration wait, void Function() then) startTimer = Timer.new,
 }) {
   final index = entryIndex ?? EntryIndex();
   final airlock = Airlock(sends ?? LogbookClient(harness.socketPath));
   return runAirlockService(
     subscribe:
         subscribe ??
-        () => LogbookReader(
-          harness.readSocketPath!,
-        ).subscribe(kinds: kindsTheAirlockReads),
+        () =>
+            LogbookReader(harness.readSocketPath!)
+                .subscribe(kinds: kindsTheAirlockReads),
     airlock: airlock,
     proposalsEnabled: proposalsEnabled,
     entryIndex: index,
@@ -506,7 +506,7 @@ Future<void> _runService(
     drainOn: drainOn ?? StreamController<void>().stream,
     allowValidFor: allowValidFor,
     now: now,
-    sleep: sleep ?? Future<void>.delayed,
+    startTimer: startTimer,
   );
 }
 
@@ -524,7 +524,7 @@ Future<void> _runOnceAndDrain(
   bool proposalsEnabled = true,
   Duration allowValidFor = const Duration(minutes: 5),
   DateTime Function() now = DateTime.now,
-  Future<void> Function(Duration duration)? sleep,
+  Timer Function(Duration wait, void Function() then) startTimer = Timer.new,
 }) async {
   final caughtUp = Completer<void>();
   final drain = StreamController<void>();
@@ -534,7 +534,7 @@ Future<void> _runOnceAndDrain(
     proposalsEnabled: proposalsEnabled,
     allowValidFor: allowValidFor,
     now: now,
-    sleep: sleep,
+    startTimer: startTimer,
     say: (line) {
       if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
         caughtUp.complete();
@@ -710,7 +710,8 @@ void main() {
     expect(
       ruled,
       0,
-      reason: 'refused as unreadable, never decided and answered for another '
+      reason:
+          'refused as unreadable, never decided and answered for another '
           'reason',
     );
     expect(said, anyElement(contains('proposal unreadable')));
@@ -735,13 +736,12 @@ void main() {
     }
 
     // Decided ten minutes ago, so its five-minute allow has expired by the
-    // logbook's own clock; this run's expiry never fires, as when the
-    // service stops before it.
+    // logbook's own clock; this run's clock says five minutes remain, so
+    // its expiry is still waiting when the service stops.
     await _runOnceAndDrain(
       harness,
       onRead: countAndGrant,
       now: () => DateTime.now().subtract(const Duration(minutes: 10)),
-      sleep: (_) => Completer<void>().future,
     );
     expect(decided, 1);
     expect(await _awaitAnswer(harness, proposedId), isNull);
@@ -758,48 +758,70 @@ void main() {
     );
   });
 
-  test('an allow on a trajectory closed before it was written is answered by '
-      'a deny with the reason, so the loop waiting on it is answered', () async {
-    final writer = LogbookWriter(harness.socketPath);
-    final (trajectory, assigned) = await _admitAndAssign(writer);
-    final proposal = await writer.write(
-      Kind.parse(ActionProposedByAgentLoop.kind)!,
-      utf8.encode(
-        jsonEncode({
-          'program': 'read',
-          'place': [0, 0, 0],
-          'input': 'a.txt',
-        }),
-      ),
-      previous: assigned,
-    );
-    final proposedId = switch (proposal) {
-      Written(:final entry) => EntryId.parse(entry.hex)!,
-      _ => fail('the proposal was not kept: $proposal'),
-    };
-    final closed = await writer.write(
-      Kind.trajectoryClosed,
-      utf8.encode(
-        jsonEncode({
-          'decisionFormat': 2,
-          'by': 'person',
-          'trajectory': trajectory.hex,
-          'mission': trajectory.hex,
-          'operator': 'nick',
-          'reason': 'test',
-        }),
-      ),
-    );
-    expect(closed, isA<Written>());
+  test('a drain cancels every expiry still waiting, so no timer keeps the '
+      'process alive after the service returns', () async {
+    await _proposeReadAtRealPlace(LogbookWriter(harness.socketPath), 0);
+    final started = <Timer>[];
 
-    await _runOnceAndDrain(harness, onRead: _grantRead);
+    await _runOnceAndDrain(
+      harness,
+      onRead: (_) => const GrantRead(by: null),
+      startTimer: (wait, then) {
+        final timer = Timer(wait, then);
+        started.add(timer);
+        return timer;
+      },
+    );
 
-    final answer = await _awaitAnswer(harness, proposedId);
-    expect(answer, isNotNull, reason: 'the loop must get an outcome');
-    final outcome = Program.read.outcomeFromJson(answer!.result);
-    expect(outcome, isA<NothingRan>());
-    expect((outcome as NothingRan).why, contains('its trajectory closed'));
+    expect(started, isNotEmpty, reason: 'the allow armed no expiry');
+    expect(started.where((timer) => timer.isActive), isEmpty);
   });
+
+  test(
+    'an allow on a trajectory closed before it was written is answered by '
+    'a deny with the reason, so the loop waiting on it is answered',
+    () async {
+      final writer = LogbookWriter(harness.socketPath);
+      final (trajectory, assigned) = await _admitAndAssign(writer);
+      final proposal = await writer.write(
+        Kind.parse(ActionProposedByAgentLoop.kind)!,
+        utf8.encode(
+          jsonEncode({
+            'program': 'read',
+            'place': [0, 0, 0],
+            'input': 'a.txt',
+          }),
+        ),
+        previous: assigned,
+      );
+      final proposedId = switch (proposal) {
+        Written(:final entry) => EntryId.parse(entry.hex)!,
+        _ => fail('the proposal was not kept: $proposal'),
+      };
+      final closed = await writer.write(
+        Kind.trajectoryClosed,
+        utf8.encode(
+          jsonEncode({
+            'decisionFormat': 2,
+            'by': 'person',
+            'trajectory': trajectory.hex,
+            'mission': trajectory.hex,
+            'operator': 'nick',
+            'reason': 'test',
+          }),
+        ),
+      );
+      expect(closed, isA<Written>());
+
+      await _runOnceAndDrain(harness, onRead: _grantRead);
+
+      final answer = await _awaitAnswer(harness, proposedId);
+      expect(answer, isNotNull, reason: 'the loop must get an outcome');
+      final outcome = Program.read.outcomeFromJson(answer!.result);
+      expect(outcome, isA<NothingRan>());
+      expect((outcome as NothingRan).why, contains('its trajectory closed'));
+    },
+  );
 
   test('an outcome answers the proposal its chain extends, not the one its '
       'body names', () async {
@@ -901,7 +923,7 @@ void main() {
   });
 
   group('an untaken allow\'s expiry, against the logbook\'s own clock', () {
-    // The airlock's clock, which every fake sleep moves on.
+    // The airlock's clock, which every fake timer moves on.
     late DateTime clock;
     late _NotesRefusals sends;
     late List<Duration> sleeps;
@@ -920,9 +942,10 @@ void main() {
           harness,
           sends: sends,
           now: () => clock,
-          sleep: (duration) async {
-            sleeps.add(duration);
-            clock = clock.add(duration);
+          startTimer: (wait, then) {
+            sleeps.add(wait);
+            clock = clock.add(wait);
+            return Timer(Duration.zero, then);
           },
         ),
       );
@@ -1029,9 +1052,10 @@ void main() {
     unawaited(_runService(harness));
 
     final decision = await _awaitValue(
-      () => _decisionsIn(
-        harness.journalDir,
-      ).where((d) => d.proposed == proposedId).firstOrNull,
+      () =>
+          _decisionsIn(harness.journalDir)
+              .where((d) => d.proposed == proposedId)
+              .firstOrNull,
     );
     expect(
       decision.decision,
@@ -1373,9 +1397,8 @@ void main() {
           harness,
           subscribe: () async* {
             yield malformedAssigned;
-            yield* LogbookReader(
-              harness.readSocketPath!,
-            ).subscribe(kinds: kindsTheAirlockReads);
+            yield* LogbookReader(harness.readSocketPath!)
+                .subscribe(kinds: kindsTheAirlockReads);
           },
           allowValidFor: Duration.zero,
         ),
@@ -2259,8 +2282,7 @@ void main() {
         newerJudged,
         const CaughtUp(null),
       ]),
-      onCallSettingsChosen: (_, decision) =>
-          noted.add(decision.allowed.choice),
+      onCallSettingsChosen: (_, decision) => noted.add(decision.allowed.choice),
     );
 
     final judged = _entriesOfKind(
@@ -2270,7 +2292,8 @@ void main() {
     expect(
       judged,
       hasLength(1),
-      reason: 'only the older choice is judged by this run: the newer one '
+      reason:
+          'only the older choice is judged by this run: the newer one '
           'already has its judgment in the backlog',
     );
     expect(judged.single.string('choice'), older.id.hex);
