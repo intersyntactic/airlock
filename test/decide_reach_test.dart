@@ -108,17 +108,27 @@ FetchesFromWeb _fetch(Origin origin, String path) => FetchesFromWeb(
   ),
 );
 
-/// [ruling]'s attribution for each of [requests], in order; fails the test
-/// when [ruling] refused them.
-List<AllowedByRowOrPerson> _grantedBy(
+/// [ruling]'s attribution and redirect rule for each of [requests], in
+/// order; fails the test when [ruling] refused them.
+List<({AllowedByRowOrPerson by, RedirectRule rule})> _grantedBy(
   WebRequestsRuling ruling,
   List<ProposedRequest> requests,
 ) => switch (ruling) {
   GrantWebRequests(:final ruleFor) => [
-    for (final request in requests) ruleFor(request).by,
+    for (final request in requests)
+      (by: ruleFor(request).by, rule: ruleFor(request).rule),
   ],
   Refuse(:final reason) => fail('refused: ${reason.why}'),
 };
+
+/// The redirect rule that keeps every hop under [prefix] on [origin].
+RedirectRule _staysUnder(Origin origin, String prefix) =>
+    RedirectsStayUnder(AddressPrefix.of(origin, PathPrefix.parse(prefix)!));
+
+/// A [GrantFetch] under the row [name], following only [rule]'s redirects.
+Matcher _fetchGranted(String name, RedirectRule rule) => isA<GrantFetch>()
+    .having((g) => g.by, 'by', _byRow(name))
+    .having((g) => g.rule, 'rule', rule);
 
 final _refusedNoRowCovers = isA<Refuse>().having(
   (r) => r.reason,
@@ -145,7 +155,10 @@ void main() {
           grants.onWebRequests(_trajectory, _makes(requests)),
           requests,
         ),
-        [_byRow('things'), _byRow('things')],
+        [
+          (by: _byRow('things'), rule: _staysUnder(_site, '/v1/things/')),
+          (by: _byRow('things'), rule: _staysUnder(_site, '/v1/things/')),
+        ],
       );
     });
 
@@ -168,7 +181,10 @@ void main() {
           grants.onWebRequests(_trajectory, _makes(requests)),
           requests,
         ),
-        [_byRow('v1'), _byRow('v2')],
+        [
+          (by: _byRow('v1'), rule: _staysUnder(_site, '/v1/things/')),
+          (by: _byRow('v2'), rule: _staysUnder(_site, '/v2/other/')),
+        ],
       );
     });
 
@@ -239,7 +255,8 @@ void main() {
           grants.onWebRequests(_trajectory, _makes(requests)),
           requests,
         ),
-        [_byRow('own-endpoint')],
+        // The endpoint's own prefix, not the row's whole origin.
+        [(by: _byRow('own-endpoint'), rule: _staysUnder(_site, '/reply/'))],
       );
     });
 
@@ -339,7 +356,7 @@ void main() {
       );
       expect(
         grants.onFetch(_trajectory, _fetch(_site, '/docs/page')),
-        isA<GrantFetch>().having((g) => g.by, 'by', _byRow('docs')),
+        _fetchGranted('docs', _staysUnder(_site, '/docs/')),
       );
     });
 
@@ -375,7 +392,8 @@ void main() {
           _trajectory,
           _fetch(_site, '/v1.0/drives/D/items/F:/a.docx:/content'),
         ),
-        isA<GrantFetch>().having((g) => g.by, 'by', _byRow('drive-file')),
+        // A pattern bounds exactly the paths it spells, so it follows none.
+        _fetchGranted('drive-file', const FollowsNoRedirect()),
       );
       expect(
         grants.onFetch(
