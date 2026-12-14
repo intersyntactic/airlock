@@ -13,9 +13,9 @@
 /// Nor does this package hold the logbook itself: `is_logbook`'s
 /// one writer does, for every sender, and this is one of its senders.
 ///
-/// Nor does it witness arrivals any more (Nick's ruling, 16 Nov): an
-/// incoming event is written to the logbook by whoever puts it there, not by
-/// the airlock — a tool's effect is the airlock's whole concern now.
+/// Nor does it witness arrivals: an incoming event is written to the
+/// logbook by whoever puts it there, not by the airlock. A tool's effect is
+/// the airlock's whole concern.
 library;
 
 // A caller can't run the airlock without writing its rulings, which take a

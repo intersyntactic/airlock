@@ -45,9 +45,8 @@ List<String> _skippedEntryLines(Directory journalDir) => [
 /// Builds one [Entry] exactly as [runAirlockService] reads it off a real
 /// subscription, without going through [LogbookWriter]: the writer's own
 /// schema checks refuse a malformed `event-admitted-to-mission` or
-/// `users-assigned-to-trajectory` body before it is ever in the logbook (task
-/// 38's own testing hit this), so a *historical* malformed entry — one
-/// task 38 exists for — can only be exercised by handing
+/// `users-assigned-to-trajectory` body before it is ever in the logbook, so
+/// a *historical* malformed entry can only be exercised by handing
 /// [runAirlockService] a fabricated [Entry] directly, the same shape a
 /// pre-validation writer, or a bug in validation, could have left behind.
 Entry _fakeEntry(
@@ -344,8 +343,8 @@ Future<({EntryId proposed, JsonValue result})?> _awaitAnswer(
 
 /// Like [_propose], but for program `read` at a real [PlaceInTrajectory]
 /// place (`[0, 0, n]`), so the proposal is actually decided through
-/// [Trajectory._consider] rather than rejected for an unparseable place —
-/// task 100's own grant path needs that to be exercised.
+/// [Trajectory._consider] rather than rejected for an unparseable place,
+/// which is what exercises the program grant path.
 Future<EntryId> _proposeReadAtRealPlace(
   LogbookWriter writer,
   int n, {
@@ -1119,45 +1118,42 @@ void main() {
     );
   });
 
-  test(
-    'proposalsEnabled: false ignores a proposed entry outright (task 20)',
-    () async {
-      // A real place, so with the gate open this would be decided and
-      // answered: the missing answer is the gate's doing alone.
-      final proposedId = await _proposeReadAtRealPlace(
-        LogbookWriter(harness.socketPath),
-        0,
-      );
+  test('proposalsEnabled: false ignores a proposed entry outright', () async {
+    // A real place, so with the gate open this would be decided and
+    // answered: the missing answer is the gate's doing alone.
+    final proposedId = await _proposeReadAtRealPlace(
+      LogbookWriter(harness.socketPath),
+      0,
+    );
 
-      await _runOnceAndDrain(
+    await _runOnceAndDrain(
+      harness,
+      onRead: _grantRead,
+      proposalsEnabled: false,
+    );
+    expect(
+      await _awaitAnswer(
         harness,
-        onRead: _grantRead,
-        proposalsEnabled: false,
-      );
-      expect(
-        await _awaitAnswer(
-          harness,
-          proposedId,
-          timeout: const Duration(milliseconds: 100),
-        ),
-        isNull,
-        reason: 'the run has drained, so no answer is late: the gate held',
-      );
+        proposedId,
+        timeout: const Duration(milliseconds: 100),
+      ),
+      isNull,
+      reason: 'the run has drained, so no answer is late: the gate held',
+    );
 
-      // The same backlog with the gate open is answered, so the place is
-      // real and the gate alone kept it unanswered above.
-      await _runOnceAndDrain(
-        harness,
-        onRead: _grantRead,
-        allowValidFor: Duration.zero,
-      );
-      expect(await _awaitAnswer(harness, proposedId), isNotNull);
-    },
-  );
+    // The same backlog with the gate open is answered, so the place is
+    // real and the gate alone kept it unanswered above.
+    await _runOnceAndDrain(
+      harness,
+      onRead: _grantRead,
+      allowValidFor: Duration.zero,
+    );
+    expect(await _awaitAnswer(harness, proposedId), isNotNull);
+  });
 
   test(
     'an admitted entry with unreadable makeup is skipped, not crashed, and '
-    'the proposed entry it starves of makeup is fail-closed-rejected (task 38)',
+    'the proposed entry it starves of makeup is fail-closed-rejected',
     () async {
       final rulesVersion = _fakeRulesVersionEntry();
       final admittedBody = Uint8List.fromList(
@@ -1368,123 +1364,113 @@ void main() {
     expect(entryIndex.trajectoryOf(malformedResult!.id), trajectory);
   });
 
-  test(
-    'a malformed users-assigned-to-trajectory entry is skipped, not '
-    'crashed, and the service keeps serving other trajectories (task 38)',
-    () async {
-      // _decodeAssigned cannot read this: missing `suit`.
-      final malformedAssigned = _fakeEntry(
-        'users-assigned-to-trajectory',
-        null,
-        Uint8List.fromList(
-          utf8.encode(
-            jsonEncode({
-              'trajectory': fakeTrajectoryId(utf8.encode('fake trajectory'))
-                  .hex,
-              'mission': fakeMissionId(utf8.encode('fake mission')).hex,
-              'loopUser': 'loop-1',
-            }),
-          ),
-        ),
-      );
-
-      // The one fake, malformed entry first, then the real subscription —
-      // so a well-formed trajectory proposed afterward through the real
-      // writer reaches this same running service, proving it's still
-      // alive, not just that it accepted one fake entry.
-      unawaited(
-        _runService(
-          harness,
-          subscribe: () async* {
-            yield malformedAssigned;
-            yield* LogbookReader(harness.readSocketPath!)
-                .subscribe(kinds: kindsTheAirlockReads);
-          },
-          allowValidFor: Duration.zero,
-        ),
-      );
-
-      // A well-formed trajectory proposed afterward (through the real
-      // writer, since this one is well-formed) still gets answered — proof
-      // the malformed assigned entry didn't kill the service.
-      final writer = LogbookWriter(harness.socketPath);
-      final proposedId = await _proposeReadAtRealPlace(writer, 0);
-      final answer = await _awaitAnswer(harness, proposedId);
-      expect(answer, isNotNull, reason: 'service died after the skip');
-
-      expect(_skippedEntryLines(harness.journalDir), isNotEmpty);
-    },
-  );
-
-  test(
-    'passes a trajectory\'s own replyEndpoint from its admitted entry to '
-    'onTrajectoryStarted (infra task 215: the replyEndpoint:null gap)',
-    () async {
-      final rulesVersion = _fakeRulesVersionEntry();
-      final admittedBody = Uint8List.fromList(
+  test('a malformed users-assigned-to-trajectory entry is skipped, not '
+      'crashed, and the service keeps serving other trajectories', () async {
+    // _decodeAssigned cannot read this: missing `suit`.
+    final malformedAssigned = _fakeEntry(
+      'users-assigned-to-trajectory',
+      null,
+      Uint8List.fromList(
         utf8.encode(
           jsonEncode({
-            'decisionFormat': 2,
-            'event': ObjectId.of(utf8.encode('fake event')).hex,
-            'by': 'rules',
-            'translatedEvent': {
-              'case': 'message-said',
-              'addressInExternalSystem': 'fake:address-reply',
-              'replyEndpoint': {
-                'case': 'under-web-address',
-                'addressPrefix': {
-                  'origin': 'https://smba.trafficmanager.net',
-                  'pathPrefix': '/v3/conversations/c/activities/',
-                },
-              },
-            },
-            'startsMission': true,
-            'startsTrajectory': true,
-            'trajectoryMakeup': _makeupJson,
-            'startsTurn': true,
+            'trajectory': fakeTrajectoryId(utf8.encode('fake trajectory')).hex,
+            'mission': fakeMissionId(utf8.encode('fake mission')).hex,
+            'loopUser': 'loop-1',
           }),
         ),
-      );
-      final admitted = _fakeEntry(
-        'event-admitted-to-mission',
-        null,
-        admittedBody,
-      );
-      final trajectoryId = fakeTrajectoryId(admitted.recorded);
+      ),
+    );
 
-      final started = Completer<(TrajectoryId, ReplyEndpoint?)>();
-      unawaited(
-        _runService(
-          harness,
-          subscribe: () => Stream.fromIterable([
-            rulesVersion,
-            admitted,
-            const CaughtUp(null),
-          ]),
-          onTrajectoryStarted:
-              (trajectory, at, makeup, admission, replyEndpoint) {
-                if (!started.isCompleted) {
-                  started.complete((trajectory, replyEndpoint));
-                }
+    // The one fake, malformed entry first, then the real subscription —
+    // so a well-formed trajectory proposed afterward through the real
+    // writer reaches this same running service, proving it's still
+    // alive, not just that it accepted one fake entry.
+    unawaited(
+      _runService(
+        harness,
+        subscribe: () async* {
+          yield malformedAssigned;
+          yield* LogbookReader(harness.readSocketPath!)
+              .subscribe(kinds: kindsTheAirlockReads);
+        },
+        allowValidFor: Duration.zero,
+      ),
+    );
+
+    // A well-formed trajectory proposed afterward (through the real
+    // writer, since this one is well-formed) still gets answered — proof
+    // the malformed assigned entry didn't kill the service.
+    final writer = LogbookWriter(harness.socketPath);
+    final proposedId = await _proposeReadAtRealPlace(writer, 0);
+    final answer = await _awaitAnswer(harness, proposedId);
+    expect(answer, isNotNull, reason: 'service died after the skip');
+
+    expect(_skippedEntryLines(harness.journalDir), isNotEmpty);
+  });
+
+  test('passes a trajectory\'s own replyEndpoint from its admitted entry to '
+      'onTrajectoryStarted, not null', () async {
+    final rulesVersion = _fakeRulesVersionEntry();
+    final admittedBody = Uint8List.fromList(
+      utf8.encode(
+        jsonEncode({
+          'decisionFormat': 2,
+          'event': ObjectId.of(utf8.encode('fake event')).hex,
+          'by': 'rules',
+          'translatedEvent': {
+            'case': 'message-said',
+            'addressInExternalSystem': 'fake:address-reply',
+            'replyEndpoint': {
+              'case': 'under-web-address',
+              'addressPrefix': {
+                'origin': 'https://smba.trafficmanager.net',
+                'pathPrefix': '/v3/conversations/c/activities/',
               },
-        ),
-      );
+            },
+          },
+          'startsMission': true,
+          'startsTrajectory': true,
+          'trajectoryMakeup': _makeupJson,
+          'startsTurn': true,
+        }),
+      ),
+    );
+    final admitted = _fakeEntry(
+      'event-admitted-to-mission',
+      null,
+      admittedBody,
+    );
+    final trajectoryId = fakeTrajectoryId(admitted.recorded);
 
-      final (gotTrajectory, gotReplyEndpoint) = await started.future.timeout(
-        const Duration(seconds: 2),
-      );
-      expect(gotTrajectory, trajectoryId);
-      expect(
-        gotReplyEndpoint,
-        RepliesUnderWebAddress(
-          AddressPrefix.of(
-            Origin.parse('https://smba.trafficmanager.net')!,
-            PathPrefix.parse('/v3/conversations/c/activities/')!,
-          ),
+    final started = Completer<(TrajectoryId, ReplyEndpoint?)>();
+    unawaited(
+      _runService(
+        harness,
+        subscribe: () =>
+            Stream.fromIterable([rulesVersion, admitted, const CaughtUp(null)]),
+        onTrajectoryStarted:
+            (trajectory, at, makeup, admission, replyEndpoint) {
+              if (!started.isCompleted) {
+                started.complete((trajectory, replyEndpoint));
+              }
+            },
+      ),
+    );
+
+    final (gotTrajectory, gotReplyEndpoint) = await started.future.timeout(
+      const Duration(seconds: 2),
+    );
+    expect(gotTrajectory, trajectoryId);
+    expect(
+      gotReplyEndpoint,
+      RepliesUnderWebAddress(
+        AddressPrefix.of(
+          Origin.parse('https://smba.trafficmanager.net')!,
+          PathPrefix.parse('/v3/conversations/c/activities/')!,
         ),
-      );
-    },
-  );
+      ),
+    );
+  });
 
   test('passes a pinned-body-fields replyEndpoint (a Slack channel) through '
       'too, for its own grant to read, never narrowed to a web '
@@ -1545,8 +1531,7 @@ void main() {
   });
 
   test('a proposal arriving before its trajectory has rules or suit is held, '
-      'not refused, and decided for real once they arrive late (task 55, '
-      'Case A)', () async {
+      'not refused, and decided for real once they arrive late', () async {
     final rulesVersion = _fakeRulesVersionEntry();
     final admittedBody = Uint8List.fromList(
       utf8.encode(
@@ -1655,8 +1640,7 @@ void main() {
   });
 
   test('a trajectory that closes before it ever got rules or suit refuses '
-      'what it was holding, rather than leaving it waiting forever (task 55, '
-      'Case A)', () async {
+      'what it was holding, rather than leaving it waiting forever', () async {
     final trajectoryId = fakeTrajectoryId(
       utf8.encode('fake trajectory that never gets rules'),
     );

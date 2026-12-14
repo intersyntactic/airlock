@@ -15,7 +15,7 @@
 ///     `{"socket": ..., "user": ...}` — read only for its `user` field,
 ///     each sign-in's model driver identity (`GrantsReaches.modelDriverOf`),
 ///     never dialed: the airlock calls no driver's socket itself.
-///   AIRLOCK_PROPOSALS_ENABLED   `1` or `true` once infra-5e has confirmed
+///   AIRLOCK_PROPOSALS_ENABLED   `1` or `true` once it is confirmed that
 ///                               the logbook enforces that a trajectory's
 ///                               chain takes entries only from its own loop
 ///                               user; unset or anything else means no

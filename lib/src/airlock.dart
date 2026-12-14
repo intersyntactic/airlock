@@ -360,8 +360,7 @@ final class StoppedBeforeTheLogbookAnswered implements Exception {
 }
 
 /// A historical entry [runAirlockService] skipped instead of crashing on,
-/// so systemd's restart-and-replay does not die on the same entry forever
-/// (Nick's name, 18 Nov).
+/// so systemd's restart-and-replay does not die on the same entry forever.
 const skippedMalformedEntryKind = 'skipped-malformed-entry';
 
 /// [endpoint] paired with the one module writer that can draw a reply for
@@ -598,10 +597,9 @@ final class _WatchesProcessSigterm extends Stream<void> {
 /// is_airlock_api's own type, not is_logbook's — equal in value, never in
 /// type.
 
-/// `users-assigned-to-trajectory`'s body: logbook-07 confirmed the shape,
-/// fixed by the logbook and refused in any other (loop_launcher's task 16
-/// is to hold this type for both sides so neither keeps a copy; written to
-/// the exact shape until then).
+/// `users-assigned-to-trajectory`'s body, in the exact shape the logbook
+/// fixes and refuses in any other. A copy of the type until a shared
+/// package holds it for both sides.
 final class _Assigned {
   const _Assigned({required this.trajectory, required this.suit});
 
@@ -738,14 +736,14 @@ final class _Buffered {
 /// considered, in the logbook's order, and every later one is considered as
 /// it arrives.
 ///
-/// [proposalsEnabled] is the hard gate task 20 asked for: until the logbook
+/// [proposalsEnabled] is a hard gate on proposals: until the logbook
 /// enforces that a trajectory's chain takes entries only from its own loop
 /// user, any loop user could write a `proposed` entry onto any trajectory's
 /// chain, and the airlock would act on it as that trajectory's own. While
 /// it is false, every `proposed` entry is ignored outright — not buffered,
 /// not considered, not counted as answered — and only `rules`/`suit`
 /// bookkeeping from `admitted`/`assigned` still runs. Flip it only once
-/// chain ownership is confirmed live (infra-5e's `AIRLOCK_PROPOSALS_ENABLED`).
+/// chain ownership is confirmed live (`AIRLOCK_PROPOSALS_ENABLED`).
 ///
 /// An allow is valid for [allowValidFor] from the time [now] gives when it
 /// is decided. [startTimer] starts what an expiry waits on, until its
@@ -1012,15 +1010,14 @@ Future<void> runAirlockService({
     }
   }
 
-  // Case A (task 55): a proposal whose trajectory has no rules or suit
-  // *yet* is not the same as one that never will. Held here instead of
-  // answered Refused outright, it waits for whichever comes first: the
-  // trajectory's own admitted/assigned entries (released below, once
-  // build() succeeds), or its trajectory-closed entry (refused below,
-  // since nothing will ever decide it now). No timeout: a cap short enough
-  // to matter would still have lost 20 Nov's DM, which answered 7 minutes
-  // late; the loop waiting on an answer already just blocks, so a late
-  // answer costs lateness, not silence.
+  // A proposal whose trajectory has no rules or suit *yet* is not the same
+  // as one that never will. Held here instead of answered Refused outright,
+  // it waits for whichever comes first: the trajectory's own
+  // admitted/assigned entries (released below, once build() succeeds), or
+  // its trajectory-closed entry (refused below, since nothing will ever
+  // decide it now). No timeout: those entries can arrive minutes late, and
+  // the loop waiting on an answer already just blocks, so a late answer
+  // costs lateness, not silence.
   final awaitingTrajectory = <TrajectoryId, List<_Buffered>>{};
 
   // A trajectory [refuseAwaiting] has already answered for, by why: known
@@ -1249,8 +1246,8 @@ Future<void> runAirlockService({
     }
   }
 
-  // Merged with [drainOn] rather than watched separately (task 39, Nick's
-  // fix 24 Nov): this loop only ever awaits one thing at a time (every
+  // Merged with [drainOn] rather than watched separately: this loop only
+  // ever awaits one thing at a time (every
   // branch below ends in an await before the next item is pulled), so a
   // signal here — arriving in the merged order, same as any other item —
   // is enough. [_Drain] breaks the loop once whatever was already
@@ -1664,13 +1661,12 @@ Future<void> runAirlockService({
           if (onTrajectory == null) {
             // Not on any live trajectory's chain: either stale, or the
             // logbook hasn't yet been made to enforce that a trajectory's
-            // chain takes entries only from its own loop user (airlock-api-04,
-            // 17 Nov: confirm this on the box). Ignored rather than acted on
-            // under an unchecked claim of whose it is.
+            // chain takes entries only from its own loop user. Ignored
+            // rather than acted on under an unchecked claim of whose it is.
             say('${id.hex}: proposed entry is on no live trajectory, skipping');
             break;
           }
-          // task 20's hard gate: without proposalsEnabled, chain ownership is
+          // The proposals gate: without proposalsEnabled, chain ownership is
           // unconfirmed, so a loop user writing onto another trajectory's
           // chain would be acted on as that trajectory's own. Ignored
           // outright, not even buffered, while it's off.
