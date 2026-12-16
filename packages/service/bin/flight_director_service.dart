@@ -11,10 +11,9 @@
 ///   FLIGHT_DIRECTOR_LOGBOOK_SOCKET      the writer service's Unix socket
 ///   FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET the writer service's read/subscribe
 ///                               socket
-///   FLIGHT_DIRECTOR_MODEL_DRIVER_SOCKETS a JSON object's path, sign-in name ->
-///     `{"socket": ..., "user": ...}` — read only for its `user` field,
-///     each sign-in's model driver identity (`GrantsReaches.modelDriverOf`),
-///     never dialed: the airlock calls no driver's socket itself.
+///   FLIGHT_DIRECTOR_MODEL_DRIVER_USERS a JSON object's path, sign-in name ->
+///     the OS user that sign-in's model driver runs as: each sign-in's
+///     model driver identity (`GrantsReaches.modelDriverOf`).
 ///   FLIGHT_DIRECTOR_PROPOSALS_ENABLED   `1` or `true` once it is confirmed that
 ///                               the logbook enforces that a trajectory's
 ///                               chain takes entries only from its own loop
@@ -31,15 +30,16 @@ import 'package:is_teams_module/is_teams_module.dart' show TeamsReplyRequests;
 
 Future<void> main() async {
   final logbookSocket = Platform.environment['FLIGHT_DIRECTOR_LOGBOOK_SOCKET'];
-  final logbookReadSocket = Platform.environment['FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET'];
-  final modelDriverSockets =
-      Platform.environment['FLIGHT_DIRECTOR_MODEL_DRIVER_SOCKETS'];
+  final logbookReadSocket =
+      Platform.environment['FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET'];
+  final modelDriverUsers =
+      Platform.environment['FLIGHT_DIRECTOR_MODEL_DRIVER_USERS'];
   if (logbookSocket == null ||
       logbookReadSocket == null ||
-      modelDriverSockets == null) {
+      modelDriverUsers == null) {
     stderr.writeln(
       'airlock service: set FLIGHT_DIRECTOR_LOGBOOK_SOCKET, '
-      'FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET and FLIGHT_DIRECTOR_MODEL_DRIVER_SOCKETS',
+      'FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET and FLIGHT_DIRECTOR_MODEL_DRIVER_USERS',
     );
     exitCode = 64;
     return;
@@ -47,18 +47,18 @@ Future<void> main() async {
   final Map<ModelSignInName, ModelDriver> modelDriversByName;
   try {
     modelDriversByName = modelDriversNamedBySignIn(
-      File(modelDriverSockets).readAsStringSync(),
+      File(modelDriverUsers).readAsStringSync(),
     );
   } on FormatException catch (e) {
     stderr.writeln(
-      'airlock service: FLIGHT_DIRECTOR_MODEL_DRIVER_SOCKETS: ${e.message}',
+      'airlock service: FLIGHT_DIRECTOR_MODEL_DRIVER_USERS: ${e.message}',
     );
     exitCode = 64;
     return;
   } on FileSystemException catch (e) {
     stderr.writeln(
-      'airlock service: FLIGHT_DIRECTOR_MODEL_DRIVER_SOCKETS: cannot read '
-      '$modelDriverSockets: ${e.message}',
+      'airlock service: FLIGHT_DIRECTOR_MODEL_DRIVER_USERS: cannot read '
+      '$modelDriverUsers: ${e.message}',
     );
     exitCode = 64;
     return;

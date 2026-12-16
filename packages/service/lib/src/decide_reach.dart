@@ -46,7 +46,7 @@ final class GrantsReaches {
   /// [modelDriversBySignIn] is deployment data: which model driver, by its
   /// own process's OS user, a model call's sign-in goes out through —
   /// [modelDriverOf]'s whole answer, read by `bin/flight_director_service.dart`
-  /// from `FLIGHT_DIRECTOR_MODEL_DRIVER_SOCKETS`.
+  /// from `FLIGHT_DIRECTOR_MODEL_DRIVER_USERS`.
   GrantsReaches({this._modelDriversBySignIn = const {}});
 
   final Map<ModelSignInName, ModelDriver> _modelDriversBySignIn;
