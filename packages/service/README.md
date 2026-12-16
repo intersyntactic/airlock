@@ -83,10 +83,10 @@ logbook.
 loop to dial. A loop only ever proposes through the logbook.
 
 ```
-AIRLOCK_LOGBOOK_SOCKET=/run/intersyntactic-logbook/writer.sock \
-AIRLOCK_LOGBOOK_READ_SOCKET=/run/intersyntactic-logbook/reader.sock \
-AIRLOCK_MODEL_DRIVER_SOCKETS=/etc/airlock/model-driver-sockets.json \
-AIRLOCK_PROPOSALS_ENABLED=1 \
+FLIGHT_DIRECTOR_LOGBOOK_SOCKET=/run/intersyntactic-logbook/writer.sock \
+FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET=/run/intersyntactic-logbook/reader.sock \
+FLIGHT_DIRECTOR_MODEL_DRIVER_SOCKETS=/etc/airlock/model-driver-sockets.json \
+FLIGHT_DIRECTOR_PROPOSALS_ENABLED=1 \
   dart run bin/airlock_service.dart
 ```
 

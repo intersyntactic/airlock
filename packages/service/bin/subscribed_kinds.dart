@@ -1,4 +1,4 @@
-/// Prints the logbook kinds the airlock subscribes to: `airlock` followed
+/// Prints the logbook kinds the flight director subscribes to: `flight-director` followed
 /// by each kind, sorted, space-separated.
 ///
 ///     dart run bin/subscribed_kinds.dart
@@ -11,9 +11,9 @@ library;
 
 import 'dart:io';
 
-import 'package:is_airlock/is_airlock.dart';
+import 'package:is_flight_director_service/is_flight_director_service.dart';
 
 void main() {
   final names = [for (final kind in kindsTheAirlockReads) kind.name]..sort();
-  stdout.writeln(['airlock', ...names].join(' '));
+  stdout.writeln(['flight-director', ...names].join(' '));
 }

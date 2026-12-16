@@ -6,7 +6,7 @@
 /// is_conversation_vocabulary's own test/dependency_boundary_test.dart
 /// guards its own narrower boundary.
 ///
-/// `bin/airlock_service.dart` is the one deliberate exception: it wires
+/// `bin/flight_director_service.dart` is the one deliberate exception: it wires
 /// `is_teams_module`'s `TeamsReplyRequests`
 /// directly into the `webAddressReplies` slot `runAirlockService` already
 /// takes as a plain function value, so wiring it there ties only the
@@ -42,7 +42,7 @@ Iterable<StringLiteral> _directiveUris(String source) sync* {
 bool _isModulePackage(String packageName) => packageName.endsWith('_module');
 
 /// The one module dependency allowed, and only here:
-/// `bin/airlock_service.dart`'s wiring of `TeamsReplyRequests`.
+/// `bin/flight_director_service.dart`'s wiring of `TeamsReplyRequests`.
 const _allowedModuleDependency = 'is_teams_module';
 
 void main() {

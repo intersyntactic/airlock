@@ -10,7 +10,7 @@ packages:
     source: hosted
     version: "111.0.0"
   analyzer:
-    dependency: "direct dev"
+    dependency: transitive
     description:
       name: analyzer
       sha256: "6c39bd5486a310e56217bed7cb1691377959f31be4227e41750107db7e6dd55c"
@@ -26,7 +26,7 @@ packages:
     source: hosted
     version: "2.7.0"
   async:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: async
       sha256: e2eb0491ba5ddb6177742d2da23904574082139b07c1e33b8503b9f46f3e1a37
@@ -42,7 +42,7 @@ packages:
     source: hosted
     version: "2.1.2"
   checked_json:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: checked_json
       sha256: "67e14860731496f3498099b7b54789dd80959a917d85cb8dbd0f00b8d90a02d2"
@@ -154,7 +154,7 @@ packages:
     source: hosted
     version: "1.1.0"
   is_airlock_api:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_airlock_api
       sha256: a4607488d8a137f1ae6e6b0e78a871836be020d7edca3e1d8de3855e437268a8
@@ -170,7 +170,7 @@ packages:
     source: hosted
     version: "0.8.0"
   is_content_id:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_content_id
       sha256: beef1b2cfd43dc6b1a938e0313b7fa1362bf985a8dd5153acae7133e12b532be
@@ -178,7 +178,7 @@ packages:
     source: hosted
     version: "0.2.1"
   is_conversation_vocabulary:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_conversation_vocabulary
       sha256: f39d481c55395213c3edfc7fc7cf3c74db131908d678302ffdb85ce2b284bde0
@@ -186,7 +186,7 @@ packages:
     source: hosted
     version: "0.9.0"
   is_docking_station_api:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_docking_station_api
       sha256: ecdf641cff4ce444f458e09caa3347a71b65af68646834d25a11b0001e8bd85b
@@ -202,7 +202,7 @@ packages:
     source: hosted
     version: "0.5.0"
   is_file_request_vocabulary:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_file_request_vocabulary
       sha256: d1626ca1903df72958be403b04bda2adced7bb159c29cf0c379fef3213a0281c
@@ -210,7 +210,7 @@ packages:
     source: hosted
     version: "0.6.0"
   is_flight_rules:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_flight_rules
       sha256: b0b70209f7244b56d3bede9c7f57af90ea086850bf98bc117ba3c386ce6b4006
@@ -218,7 +218,7 @@ packages:
     source: hosted
     version: "0.24.0"
   is_logbook:
-    dependency: "direct dev"
+    dependency: transitive
     description:
       name: is_logbook
       sha256: "89f3f6398faf7940bdbb98ab1a61454f4f360f921712be0db0e0ada519e630a6"
@@ -226,7 +226,7 @@ packages:
     source: hosted
     version: "0.12.0"
   is_logbook_client:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_logbook_client
       sha256: "5be87b9335bb54635a1a970b986a81619611714e9842785d6693def9465a4b54"
@@ -234,7 +234,7 @@ packages:
     source: hosted
     version: "0.12.0"
   is_logbook_format:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_logbook_format
       sha256: "76a4bb28b868c49f51953760f20201733105c83f862ff93ce197897a90931dde"
@@ -242,7 +242,7 @@ packages:
     source: hosted
     version: "0.5.2"
   is_model_vocabulary:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_model_vocabulary
       sha256: "3c5b3e961c1a341adec00841ca989cb0eaabc0f8bd34eaa6e3c7a22717f93b1c"
@@ -250,7 +250,7 @@ packages:
     source: hosted
     version: "0.7.0"
   is_outcome_vocabulary:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_outcome_vocabulary
       sha256: "9b7d072c7516d97cd874dbeca641ae69c16262b5951548339e81dcb8f0b12717"
@@ -258,7 +258,7 @@ packages:
     source: hosted
     version: "0.3.0"
   is_pool_user_vocabulary:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_pool_user_vocabulary
       sha256: "33b3e4ccb5c489ffa2e9d3f27cebe459cb099ccede51fbada4be543128d6f9dc"
@@ -266,7 +266,7 @@ packages:
     source: hosted
     version: "0.2.0"
   is_program_request_vocabulary:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_program_request_vocabulary
       sha256: "3dd6f13fc7d711ad5241c6ac57c8e2d29d282f4b540610f80c573d1ac57ee5c7"
@@ -274,7 +274,7 @@ packages:
     source: hosted
     version: "0.4.0"
   is_relative_path_vocabulary:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_relative_path_vocabulary
       sha256: "909494ba5d1a00d54bcbc64b5430509a93f69c143c1bf666e27eedf5bc37e6df"
@@ -298,7 +298,7 @@ packages:
     source: hosted
     version: "0.6.0"
   is_shapes:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_shapes
       sha256: "398312b1bdd48a820a18358e87adc730769db27d0d88c9bca07bf92065ce6dd0"
@@ -306,7 +306,7 @@ packages:
     source: hosted
     version: "0.8.0"
   is_sign_in_vocabulary:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_sign_in_vocabulary
       sha256: "8506316d3a2356cf451f6f2bfaeca94ce1b634243783f5de0a43e7d5a29e0ca9"
@@ -314,7 +314,7 @@ packages:
     source: hosted
     version: "0.1.4"
   is_teams_module:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_teams_module
       sha256: "8fdb20023bc2bb5337420f716a7f1a73da3096e915eb657a43e01b4498bc6a4b"
@@ -322,7 +322,7 @@ packages:
     source: hosted
     version: "0.3.2"
   is_tool_definition_vocabulary:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_tool_definition_vocabulary
       sha256: "247e7722af7c0c40fbd7f512564f5e4191c43ca09d9f88f1be8607498303c987"
@@ -338,7 +338,7 @@ packages:
     source: hosted
     version: "0.2.1"
   is_unix_socket_user_check:
-    dependency: "direct dev"
+    dependency: transitive
     description:
       name: is_unix_socket_user_check
       sha256: "898ad4fccd0ef6ae3249adae704305612426b3a8cd660ad48c3a976640ac9bf8"
@@ -346,7 +346,7 @@ packages:
     source: hosted
     version: "0.2.1"
   is_web_address_vocabulary:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_web_address_vocabulary
       sha256: ad51baece8479550ba49b313c88298319186286677278137248d3225d63664ef
@@ -354,7 +354,7 @@ packages:
     source: hosted
     version: "0.3.0"
   is_web_request_vocabulary:
-    dependency: "direct main"
+    dependency: transitive
     description:
       name: is_web_request_vocabulary
       sha256: "256f986cab5648651e0244b4c78e6d8201e9e11ac176110c93375299566f0206"
@@ -362,7 +362,7 @@ packages:
     source: hosted
     version: "0.7.0"
   lints:
-    dependency: "direct dev"
+    dependency: transitive
     description:
       name: lints
       sha256: "12f842a479589fea194fe5c5a3095abc7be0c1f2ddfa9a0e76aed1dbd26a87df"
@@ -538,7 +538,7 @@ packages:
     source: hosted
     version: "1.2.2"
   test:
-    dependency: "direct dev"
+    dependency: transitive
     description:
       name: test
       sha256: "44b2fccf4407bcdb5e105c064c5d6b5e2a640c87761f8b03cdce8cf532d98cfa"
@@ -618,7 +618,7 @@ packages:
     source: hosted
     version: "1.2.1"
   yaml:
-    dependency: "direct dev"
+    dependency: transitive
     description:
       name: yaml
       sha256: f67cdd8e07d3c6329146aaef1ba043542b3134c12489f553ca9a7435d1068aea

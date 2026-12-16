@@ -1,4 +1,4 @@
-import 'package:is_airlock/is_airlock.dart';
+import 'package:is_flight_director_service/is_flight_director_service.dart';
 import 'package:test/test.dart';
 
 ModelSignInName _signIn(String name) => ModelSignInName.parse(name)!;
