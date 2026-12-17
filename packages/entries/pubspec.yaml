@@ -12,11 +12,7 @@ environment:
 dependencies:
   checked_json: ^0.7.5
   is_action_vocabulary: ^0.1.0
-  is_agent_loop_entries:
-    git:
-      url: https://github.com/intersyntactic/agent_loop.git
-      path: packages/entries
-      ref: 7225dffdad8288930fb1c38fa29175ac5523a23f
+  is_agent_loop_entries: ^0.1.0
   is_content_id: ^0.2.1
   is_conversation_vocabulary: ^0.13.0
   is_driver_unit_take_loop: ^0.6.0
