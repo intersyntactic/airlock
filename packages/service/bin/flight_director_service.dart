@@ -3,9 +3,8 @@
 /// `users-assigned-to-trajectory` entries, and reacts to each `proposed`
 /// entry on a trajectory's own chain.
 ///
-/// "The airlock has no door of its own" (is_airlock_api 0.7.1): there is no
-/// listener here for a loop to dial. A loop only ever proposes through the
-/// logbook.
+/// There is no listener here for a loop to dial: a loop only ever proposes
+/// through the logbook.
 ///
 /// Environment:
 ///   FLIGHT_DIRECTOR_LOGBOOK_SOCKET      the writer service's Unix socket

@@ -1,7 +1,8 @@
-# The workspace root only. The flight director service is its one member for
-# now; is_flight_director_entries, the logbook entries it writes, joins it as
-# packages/entries, so the service always builds against those entries at the
-# same commit.
+# The workspace root only. The flight director service is its one member.
+# is_flight_director_entries, the logbook entries it writes, is at
+# packages/entries but resolves on its own until the service takes the same
+# dependency versions; then it joins, and the service builds against those
+# entries at the same commit.
 name: _
 publish_to: none
 

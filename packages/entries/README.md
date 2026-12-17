@@ -17,6 +17,10 @@ JSON:
 
 ## For a driver
 
+The flight director service in this repo writes these kinds from the release
+that moves it onto this package. Until then it writes is_airlock_api's
+kinds, so a driver moves to this package in the same release as the service.
+
 A driver reads each decision entry with
 `FlightDirectorDecisionOnAction.readForDriver(body, driver)`, handing it its
 own driver from `is_driver_unit_take_loop`. Who an entry is for is read from

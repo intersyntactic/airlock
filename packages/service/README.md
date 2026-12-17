@@ -39,12 +39,10 @@ to a model is not the airlock's job either: the agent loop writes each
 turn to the logbook itself, and a model call's bytes are written by
 whatever sends them, not by this package.
 
-It no longer witnesses arrivals (Nick's ruling, 16 Nov): an incoming
+It does not witness arrivals: an incoming
 event is written to the logbook by whoever puts it there — `teams_module`,
 once events went on the bus — not by the airlock. A tool's effect is the
-airlock's whole concern now. (If you're looking for the `Witness`/
-`witness()`/`ArrivalSource` design that used to live here, see this
-repo's git history before 19 Nov 2026.)
+airlock's whole concern.
 
 ## Sending to the logbook
 
