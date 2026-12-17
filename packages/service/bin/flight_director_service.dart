@@ -16,8 +16,9 @@
 ///   FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET the writer service's read/subscribe
 ///                               socket
 ///   FLIGHT_DIRECTOR_MODEL_DRIVER_USERS a JSON object's path, account name ->
-///     the OS user that account's model driver runs as: each account's
-///     model driver identity (`GrantsReaches.modelDriverOf`).
+///     the driver name that account's model driver serves under, as its
+///     serving entry writes it: a model call's allow names that driver
+///     (`GrantsReaches.modelDriverOf`). Never compared with an OS user.
 ///   FLIGHT_DIRECTOR_PROPOSALS_ENABLED   `1` or `true` once it is confirmed that
 ///                               the logbook enforces that a trajectory's
 ///                               chain takes entries only from its own loop

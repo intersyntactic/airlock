@@ -5,12 +5,12 @@ import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
     show DriverName;
 import 'package:is_account_vocabulary/is_account_vocabulary.dart' show Account;
 
-/// [users]'s content, a JSON object of account name -> the OS user its model
-/// driver's unit runs as, read as account -> [ModelDriver]: a model driver
-/// is named by that user. Read for identity (`GrantsReaches.modelDriverOf`);
-/// the flight director dials no driver. Throws [FormatException] for a key
-/// that is not an account name, a value that is not a string, or a user that
-/// is not a driver name or names a file, program or web driver.
+/// [users]'s content, a JSON object of account name -> the driver name its
+/// model driver serves under, read as account -> [ModelDriver]: the driver
+/// a model call's allow names (`GrantsReaches.modelDriverOf`). The flight
+/// director dials no driver. Throws [FormatException] for a key that is not
+/// an account name, a value that is not a string, or a value that is not a
+/// driver name or names a file, program or web driver.
 Map<Account, ModelDriver> modelDriversNamedByAccount(String users) {
   return {
     for (final (:key, :value, where: _) in JsonObject.decode(
