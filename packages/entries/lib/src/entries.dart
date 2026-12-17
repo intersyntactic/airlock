@@ -9,9 +9,7 @@ import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart';
 import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
     show Driver, FileDriver, ModelDriver, ProgramDriver, WebDriver;
 import 'package:is_file_request_vocabulary/is_file_request_vocabulary.dart';
-// Its ModelRequestEntryId is the action vocabulary's under another owner;
-// reach_of_action.dart is the one place that meets both.
-import 'package:is_flight_rules/is_flight_rules.dart' hide ModelRequestEntryId;
+import 'package:is_flight_rules/is_flight_rules.dart';
 import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
     show
         AllowHead,

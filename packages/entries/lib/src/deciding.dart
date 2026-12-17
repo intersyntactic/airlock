@@ -259,10 +259,7 @@ final class ProposalToDecide implements ReadToDecide {
       CallsTheModel(:final call) => switch (onModelCall(reach)) {
         Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
         GrantModelCall(:final settings, :final entries, :final reliedOn) =>
-          switch (ModelRequestAsRead.of(
-            ModelRequestEntryId(request: call.request),
-            entries,
-          )) {
+          switch (ModelRequestAsRead.of(call, entries)) {
             ModelRequestReadNotAsNamed(:final why) => deny(why, reliedOn),
             final ModelRequestAsRead request => switch (modelDriverOf(
               settings.settings.signIn,

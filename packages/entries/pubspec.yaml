@@ -33,7 +33,7 @@ dependencies:
   is_flight_rules:
     git:
       url: https://github.com/intersyntactic/flight_rules.git
-      ref: 74ac525c199993a2bdc9d4607e0242d9ae7c2a74
+      ref: f045e9d56e2c65e709c1f10177ac66f4bd5df204
   is_logbook_vocabulary: ^0.10.0
   is_model_vocabulary: ^0.8.0
   is_node_vocabulary: ^0.1.0
@@ -50,14 +50,13 @@ dev_dependencies:
   lints: ^6.1.0
   test: ^1.25.0
 
-# The git dependencies name the same commits with short and long refs, which
-# pub treats as different sources; these make them one.
+
+# is_flight_rules at f045e9d pins is_action_vocabulary by the short ref
+# 6b14e4a, and is_agent_loop_entries by the full sha; pub reads the two as
+# different sources, so this makes them one until flight_rules pins the full
+# sha.
 dependency_overrides:
-  is_file_request_vocabulary:
+  is_action_vocabulary:
     git:
-      url: https://github.com/intersyntactic/file_request_vocabulary.git
-      ref: 0d7844ecc7bd2f1035801d5f674502d111a9fb22
-  is_conversation_vocabulary:
-    git:
-      url: https://github.com/intersyntactic/conversation_vocabulary.git
-      ref: 4e6bc0467efe4744036ac4de0addde1ff5f4430e
+      url: https://github.com/intersyntactic/action_vocabulary.git
+      ref: 6b14e4ab1723dbb63aa32898a0928648167ad5c4

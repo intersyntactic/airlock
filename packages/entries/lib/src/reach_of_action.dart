@@ -12,7 +12,5 @@ rules.Reach reachOfAction(Action<Object> action) => switch (action) {
   MakeWebRequestsAction(:final requests) => rules.MakesWebRequests(requests),
   FetchAction(:final fetch) => rules.FetchesFromWeb(fetch),
   PostAction(:final content) => rules.PostsToTrajectoryConversation(content),
-  AskTheModelAction(:final requestEntry) => rules.CallsTheModel(
-    rules.ModelRequestEntryId(request: requestEntry.request),
-  ),
+  AskTheModelAction(:final requestEntry) => rules.CallsTheModel(requestEntry),
 };

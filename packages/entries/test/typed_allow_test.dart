@@ -17,7 +17,7 @@ import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
         programDriverOf;
 import 'package:is_file_request_vocabulary/is_file_request_vocabulary.dart';
 import 'package:is_flight_director_entries/is_flight_director_entries.dart';
-import 'package:is_flight_rules/is_flight_rules.dart' hide ModelRequestEntryId;
+import 'package:is_flight_rules/is_flight_rules.dart';
 import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
     show AllowHead, DecisionBody, DecisionHead, DenyHead, DriverName;
 import 'package:is_model_vocabulary/is_model_vocabulary.dart';
