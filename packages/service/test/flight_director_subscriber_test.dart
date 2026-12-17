@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:is_account_vocabulary/is_account_vocabulary.dart' show Account;
 import 'package:checked_json/checked_json.dart' show JsonObject, JsonValue;
 import 'package:is_action_vocabulary/is_action_vocabulary.dart'
     show AskTheModelAction, ReadAction;
@@ -135,7 +136,7 @@ Map<String, Object?> _rulesVersionWithChooseCallSettingsRow({
       'where': 'anywhere',
       'allows': {
         'kind': 'chooseCallSettings',
-        'signIn': 'nick-claude-team',
+        'account': 'nick-claude-team',
         'models': 'any',
         'effort': 'any',
       },
@@ -166,8 +167,8 @@ Entry _callSettingsChosenEntry({
     CallSettingsChosen(
       event: event,
       chooser: ActorId.parse(chooser)!,
-      settings: ModelAndSignIn(
-        signIn: ModelSignInName.parse('nick-claude-team')!,
+      settings: ModelAndAccount(
+        account: Account.parse('nick-claude-team')!,
         model: ModelName.parse('claude-opus-5-5')!,
       ),
       effort: effort,
@@ -193,8 +194,8 @@ Entry _allowedChoiceEntry(
       person: PersonName.parse(_callSettingsPerson)!,
       row: RuleName.parse('nick-may-choose')!,
       rules: fakeEntryId(utf8.encode('fake rules version')),
-      settings: ModelAndSignIn(
-        signIn: ModelSignInName.parse('nick-claude-team')!,
+      settings: ModelAndAccount(
+        account: Account.parse('nick-claude-team')!,
         model: ModelName.parse('claude-opus-5-5')!,
       ),
       effortChosen: effort,
@@ -372,7 +373,7 @@ const _notProposedHere = Refuse(RefusedByRules('no test here proposes this'));
 
 ReadRuling _grantRead(RelativePath _) => const GrantRead(by: null);
 ModelCallRuling _refuseModelCall(AskTheModelAction _) => _notProposedHere;
-ModelDriver? _noModelDriver(ModelSignInName _) => null;
+ModelDriver? _noModelDriver(Account _) => null;
 void _sayNothing(String _) {}
 
 /// [runFlightDirectorService] writing to [harness]'s logbook and, unless
@@ -388,7 +389,7 @@ Future<void> _runService(
   ReadRuling Function(RelativePath path) onRead = _grantRead,
   ModelCallRuling Function(AskTheModelAction action) onModelCall =
       _refuseModelCall,
-  ModelDriver? Function(ModelSignInName signIn) modelDriverOf = _noModelDriver,
+  ModelDriver? Function(Account account) modelDriverOf = _noModelDriver,
   bool proposalsEnabled = true,
   void Function(String line) say = _sayNothing,
   Future<void> Function(FlightDirectorRefusalOfUndecidedEntry refusal)?
@@ -1418,7 +1419,7 @@ void main() {
     expect(allowed.chooser, ActorId.parse(_callSettingsChooser));
     expect(allowed.person, PersonName.parse(_callSettingsPerson));
     expect(allowed.row, RuleName.parse('nick-may-choose'));
-    expect(allowed.settings.signIn, ModelSignInName.parse('nick-claude-team'));
+    expect(allowed.settings.account, Account.parse('nick-claude-team'));
     expect(allowed.settings.model, ModelName.parse('claude-opus-5-5'));
     expect(allowed.effortChosen, Effort.medium);
     expect(

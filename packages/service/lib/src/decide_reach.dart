@@ -13,8 +13,7 @@ import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
 import 'package:is_flight_director_deciding/is_flight_director_deciding.dart';
 import 'package:is_flight_director_entries/is_flight_director_entries.dart';
 import 'package:is_flight_rules/is_flight_rules.dart';
-import 'package:is_model_vocabulary/is_model_vocabulary.dart'
-    show ModelSignInName;
+import 'package:is_account_vocabulary/is_account_vocabulary.dart' show Account;
 import 'package:is_node_vocabulary/is_node_vocabulary.dart'
     show EntryId, TrajectoryId;
 import 'package:is_program_request_vocabulary/is_program_request_vocabulary.dart'
@@ -49,17 +48,20 @@ typedef CallChoiceDecision = ({
 /// Each `onX` method takes the trajectory it decides for, which the call
 /// site binds into each closure it hands `decided`.
 final class GrantsReaches {
-  /// [modelDriversBySignIn] is deployment data: which model driver, by its
-  /// own process's OS user, a model call's sign-in goes out through,
+  /// [modelDriversByAccount] is deployment data: which model driver, by its
+  /// own process's OS user, a model call's account goes out through,
   /// read by `bin/flight_director_service.dart` from
   /// `FLIGHT_DIRECTOR_MODEL_DRIVER_USERS`.
   ///
   /// [agency] is the flight director's own: only its program drivers say
   /// where a suit's programs are.
-  GrantsReaches({required this._agency, this._modelDriversBySignIn = const {}});
+  GrantsReaches({
+    required this._agency,
+    this._modelDriversByAccount = const {},
+  });
 
   final Agency _agency;
-  final Map<ModelSignInName, ModelDriver> _modelDriversBySignIn;
+  final Map<Account, ModelDriver> _modelDriversByAccount;
   final _atOf = <TrajectoryId, TrajectoryAddress?>{};
   final _makeupOf = <TrajectoryId, TrajectoryMakeup>{};
   final _admissionOf = <TrajectoryId, EntryId>{};
@@ -116,8 +118,8 @@ final class GrantsReaches {
     }
   }
 
-  ModelDriver? modelDriverOf(ModelSignInName signIn) =>
-      _modelDriversBySignIn[signIn];
+  ModelDriver? modelDriverOf(Account account) =>
+      _modelDriversByAccount[account];
 
   ReadRuling onRead(TrajectoryId trajectory, RelativePath path) =>
       const Refuse(RefusedByRules('no file driver on this machine'));
@@ -188,7 +190,7 @@ final class GrantsReaches {
   PostRuling onPost(TrajectoryId trajectory, PostAction action) =>
       switch (_rulesVersion) {
         null => const Refuse(NoRulesEntry()),
-        final rulesVersion => _grantPostSignIn(
+        final rulesVersion => _grantPostAccount(
           rulesVersion,
           _postEndpointOf[trajectory],
           at: _atOf[trajectory],
@@ -196,10 +198,10 @@ final class GrantsReaches {
       };
 }
 
-/// What [request] goes as: the sign-in it names, or nobody. A proposal
+/// What [request] goes as: the account it names, or nobody. A proposal
 /// can't name a pool's leased bot.
-GoesAs _goesAs(ProposedRequest request) => switch (request.signIn) {
-  final signIn? => GoesAsSignIn(signIn),
+GoesAs _goesAs(ProposedRequest request) => switch (request.account) {
+  final account? => GoesAsAccount(account),
   null => const GoesAsNobody(),
 };
 
@@ -238,10 +240,10 @@ WebRequestsRuling _grantEachWebRequest(
   );
 }
 
-/// The sign-in a post to [postEndpoint] goes as. A row that posts as a
+/// The account a post to [postEndpoint] goes as. A row that posts as a
 /// pool's leased bot is refused: nothing records leases yet, so no
 /// trajectory holds one.
-PostRuling _grantPostSignIn(
+PostRuling _grantPostAccount(
   RulesVersion rulesVersion,
   PostEndpoint? postEndpoint, {
   required TrajectoryAddress? at,
@@ -255,11 +257,11 @@ PostRuling _grantPostSignIn(
     pooled: const {},
     at: at,
   )) {
-    null => const Refuse(RefusedByRules('no sign-in to post as')),
-    (goesAs: GoesAsBotLeasedFrom(), row: _, version: _, signIn: _, to: _) =>
+    null => const Refuse(RefusedByRules('no account to post as')),
+    (goesAs: GoesAsBotLeasedFrom(), row: _, version: _, account: _, to: _) =>
       const Refuse(RefusedByRules('no bot lease to post as')),
-    (:final signIn, :final row, :final version, goesAs: _, to: _) => GrantPost(
-      signIn: signIn,
+    (:final account, :final row, :final version, goesAs: _, to: _) => GrantPost(
+      account: account,
       by: AllowedByRow(row, rules: version),
     ),
   };

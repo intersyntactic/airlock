@@ -3,7 +3,7 @@ description: >-
   The logbook entries only the flight director writes: its decision on each
   proposed action and its rulings on call settings, with the reader a driver
   takes its allows through and the writer a driver's tests build them with.
-version: 0.3.0
+version: 0.4.0
 repository: https://github.com/intersyntactic/flight_director
 
 environment:
@@ -13,26 +13,26 @@ resolution: workspace
 
 dependencies:
   checked_json: ^0.7.6
-  is_action_vocabulary: ^0.3.0
-  is_agent_loop_entries: ^0.3.0
+  is_action_vocabulary: ^0.4.0
+  is_agent_loop_entries: ^0.4.0
   is_content_id: ^0.2.1
-  is_conversation_vocabulary: ^0.13.0
+  is_conversation_vocabulary: ^0.14.0
   is_driver_unit_take_loop: ^0.9.0
   is_file_request_vocabulary: ^0.9.0
-  is_flight_rules: ^0.30.0
+  is_flight_rules: ^0.32.0
   is_logbook_vocabulary: ^0.11.0
-  is_model_vocabulary: ^0.8.0
+  is_model_vocabulary: ^0.10.0
   is_node_vocabulary: ^0.1.0
   is_outcome_vocabulary: ^0.5.0
   is_program_request_vocabulary: ^0.7.1
   is_relative_path_vocabulary: ^0.2.2
-  is_web_request_vocabulary: ^0.12.1
+  is_web_request_vocabulary: ^0.13.0
 
 dev_dependencies:
   analyzer: ^14.7.0
-  is_sign_in_vocabulary: ^0.1.4
+  is_account_vocabulary: ^0.2.0
   is_trajectory_os_user_vocabulary: ^0.4.0
-  is_web_address_vocabulary: ^0.4.0
+  is_web_address_vocabulary: ^0.4.2
   lints: ^6.1.0
   test: ^1.25.0
 

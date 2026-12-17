@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:is_account_vocabulary/is_account_vocabulary.dart' show Account;
 import 'package:is_action_vocabulary/is_action_vocabulary.dart'
     show AskTheModelAction, ModelRequestEntryId;
 import 'package:is_agent_loop_entries/is_agent_loop_entries.dart'
@@ -131,8 +132,8 @@ Future<FlightDirectorDecisionOnAction> _decidedWithRequestOn({
     onFetch: (_, _) => throw StateError('not proposed'),
     onModelCall: (_, _, entries) => GrantModelCall(
       CallGoesAsStartingModel(
-        ModelAndSignIn(
-          signIn: ModelSignInName.parse('nick-claude-team')!,
+        ModelAndAccount(
+          account: Account.parse('nick-claude-team')!,
           model: ModelName.parse('claude-opus-5-5')!,
         ),
         rules: rules.entryId,

@@ -81,9 +81,9 @@ Map<String, Object?> rulesTableJson({
   List<Object?> rules = const [],
   Map<String, Object?> people = const {},
 }) => {
-  'format': 'v4',
+  'format': 'v5',
   'askWhetherToGoOn': 'We have gone {rounds} rounds. Keep going?',
-  'startingModel': {'signIn': 'nick-claude-team', 'model': 'claude-opus-5-5'},
+  'startingModel': {'account': 'nick-claude-team', 'model': 'claude-opus-5-5'},
   'people': people,
   'rules': rules,
 };

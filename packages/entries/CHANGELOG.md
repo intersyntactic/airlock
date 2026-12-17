@@ -1,3 +1,17 @@
+## 0.4.0
+
+- **Breaking:** a sign-in is an account, on is_flight_rules ^0.32.0,
+  is_model_vocabulary ^0.10.0, is_conversation_vocabulary ^0.14.0,
+  is_web_request_vocabulary ^0.13.0, is_action_vocabulary ^0.4.0,
+  is_agent_loop_entries ^0.4.0 and is_account_vocabulary ^0.2.0 in place
+  of is_sign_in_vocabulary. A call's settings are a `ModelAndAccount`,
+  `NoModelDriverForSignIn` is `NoModelDriverForAccount`, and a post's
+  grant names `asAccount`.
+- On the wire, the fields those packages write change with them: call
+  settings write `account` where they wrote `signIn`, a post's grant
+  `asAccount`, and a web request's or fetch's `account`. A decision
+  written by 0.3.0 is refused.
+
 ## 0.3.0
 
 - **Breaking:** on is_trajectory_os_user_vocabulary ^0.4.0 and

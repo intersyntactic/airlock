@@ -15,14 +15,14 @@ import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
 import 'package:is_flight_rules/is_flight_rules.dart' show AllowedByRow;
 import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart';
 import 'package:is_model_vocabulary/is_model_vocabulary.dart'
-    show ModelAndSignIn, ModelName, ModelSignInName;
+    show ModelAndAccount, ModelName;
 import 'package:is_node_vocabulary/is_node_vocabulary.dart';
 import 'package:is_node_vocabulary/testing.dart';
 import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart';
-import 'package:is_sign_in_vocabulary/is_sign_in_vocabulary.dart';
+import 'package:is_account_vocabulary/is_account_vocabulary.dart';
 import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart';
 
-final hart = SignIn.parse('hart-bot')!;
+final hart = Account.parse('hart-bot')!;
 
 /// An allow's address: the driver `web-driver`, takeable until a fixed
 /// instant.
@@ -112,8 +112,8 @@ modelRequestOf(List<String> systemPrompt, List<String> request) {
 
 final rules = fixtureEntryId('a rules version');
 final byRow = AllowedByRow(RuleName.parse('everyone-sonnet')!, rules: rules);
-final sonnet = ModelAndSignIn(
-  signIn: ModelSignInName.parse('nick-claude-team')!,
+final sonnet = ModelAndAccount(
+  account: Account.parse('nick-claude-team')!,
   model: ModelName.parse('claude-sonnet-5-5')!,
 );
 final ownWhatsApp = PostsThroughDriverToAddress(
@@ -123,7 +123,7 @@ final ownWhatsApp = PostsThroughDriverToAddress(
 /// A post to [ownWhatsApp] as [hart], drawn as one piece.
 final postToWhatsApp = GrantToPostThroughDriver.of(
   ownWhatsApp,
-  asSignIn: hart,
+  asAccount: hart,
   pieces: [PostText.parse('done')!],
 )!;
 final teams = Origin.parse('https://smba.trafficmanager.net')!;
@@ -178,6 +178,6 @@ ProposedRequest teamsPost(String text) => ProposedRequest.change(
   teams,
   method: ChangingMethod.post,
   path: conversation,
-  signIn: hart,
+  account: hart,
   body: RequestBody(teamsMessageOf(text), ContentType.json),
 );

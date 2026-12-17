@@ -31,7 +31,7 @@ import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
     show Kind, UserId;
 import 'package:is_node_vocabulary/is_node_vocabulary.dart'
     show DecidedBy, EntryId, RuleName, TrajectoryId;
-import 'package:is_sign_in_vocabulary/is_sign_in_vocabulary.dart' show SignIn;
+import 'package:is_account_vocabulary/is_account_vocabulary.dart' show Account;
 import 'package:is_teams_posting/is_teams_posting.dart'
     show teamsPostReadingRule;
 import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
@@ -113,7 +113,7 @@ final class _OnLogbook {
   }
 }
 
-final _signIn = SignIn.parse('cam-teams')!;
+final _account = Account.parse('cam-teams')!;
 
 final _programsIn = ProgramsFolder.parse('/opt/programs')!;
 
@@ -168,7 +168,7 @@ final class _Rulings {
     by: _fakeRow,
   );
   static PostRuling _grantPost(PostAction _) =>
-      GrantPost(signIn: _signIn, by: _fakeRow);
+      GrantPost(account: _account, by: _fakeRow);
 }
 
 /// [body], a proposal's JSON, written on [on]'s trajectory, then read and
@@ -422,21 +422,21 @@ void main() {
     expect(body.object('result').string('kind'), 'nothingRan');
   });
 
-  test('a decision entry for a fetch names its origin and sign-in, allowed '
+  test('a decision entry for a fetch names its origin and account, allowed '
       'or denied, each on a chain of its own', () async {
     final origin = Origin.parse('https://smba.trafficmanager.net')!;
     final trajectory = path(writer());
 
-    String fetch(int place, SignIn? signIn) =>
-        FetchAction(WebFetch(origin, keep: BodyToKeep.none, signIn: signIn))
+    String fetch(int place, Account? account) =>
+        FetchAction(WebFetch(origin, keep: BodyToKeep.none, account: account))
             .proposal(at: ProposedForTheModelCall.at(place));
 
-    await trajectory.consider(await _decide(on, fetch(1, _signIn)));
+    await trajectory.consider(await _decide(on, fetch(1, _account)));
     await trajectory.consider(
       await _decide(
         on,
         fetch(2, null),
-        rulings: _Rulings.refusing('no sign-in'),
+        rulings: _Rulings.refusing('no account'),
       ),
     );
 
@@ -446,7 +446,7 @@ void main() {
       decisions[0].decision,
       isA<AllowedFetch>()
           .having((f) => f.granted.fetch.origin, 'origin', origin)
-          .having((f) => f.granted.fetch.signIn, 'signIn', _signIn),
+          .having((f) => f.granted.fetch.account, 'account', _account),
     );
     expect(
       decisions[1].decision,
@@ -455,7 +455,7 @@ void main() {
         'action',
         isA<FetchAction>()
             .having((f) => f.fetch.origin, 'origin', origin)
-            .having((f) => f.fetch.signIn, 'signIn', isNull),
+            .having((f) => f.fetch.account, 'account', isNull),
       ),
     );
     // Each decision is its own chain: a decision never continues another
@@ -549,7 +549,7 @@ void main() {
 
   test(
     "an allowed post to an endpoint under a web address grants the web "
-    "driver the trajectory writer's request, as the granted sign-in",
+    "driver the trajectory writer's request, as the granted account",
     () async {
       final endpoint = PostsUnderWebAddress(
         AddressPrefix.of(
@@ -565,14 +565,14 @@ void main() {
       await path(writer()).consider(decided);
 
       final request = grantedPostRequests().single.proposed;
-      expect(request.signIn, _signIn);
+      expect(request.account, _account);
       expect(request.origin, endpoint.prefix.origin);
       expect(request.body!.text, 'hi');
     },
   );
 
   test('an allowed post to a pinned-body endpoint grants exactly its pins '
-      "and the writer's text, as the granted sign-in", () async {
+      "and the writer's text, as the granted account", () async {
     final endpoint = _slackChannel('C1234567');
     final decided = await _decide(
       on,
@@ -585,7 +585,7 @@ void main() {
     await path(writer()).consider(decided);
 
     final request = grantedPostRequests().single.proposed;
-    expect(request.signIn, _signIn);
+    expect(request.account, _account);
     expect(jsonDecode(request.body!.text), {
       'channel': 'C1234567',
       'text': 'hi',

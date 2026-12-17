@@ -66,8 +66,7 @@ import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
         DenyHead,
         Kind,
         SenderWritableKind;
-import 'package:is_model_vocabulary/is_model_vocabulary.dart'
-    show ModelSignInName;
+import 'package:is_account_vocabulary/is_account_vocabulary.dart' show Account;
 import 'package:is_node_vocabulary/is_node_vocabulary.dart'
     show EntryId, TrajectoryId;
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
@@ -845,7 +844,7 @@ Future<void> runFlightDirectorService({
   onProgramDriverServing,
   void Function(ProgramDriverUser user, UnitRun run)? onProgramDriverStopped,
   required Agency agency,
-  required ModelDriver? Function(ModelSignInName signIn) modelDriverOf,
+  required ModelDriver? Function(Account account) modelDriverOf,
   required ReadRuling Function(TrajectoryId trajectory, RelativePath path)
   onRead,
   required WriteRuling Function(TrajectoryId trajectory, WriteAction action)

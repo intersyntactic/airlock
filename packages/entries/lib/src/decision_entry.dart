@@ -408,7 +408,7 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
     AllowedModelCall(:final call, :final driver) =>
       'allow model call ${call.request.hex} through $driver',
     AllowedPost(:final granted, :final driver) =>
-      'allow post as ${granted.asSignIn.name} through $driver',
+      'allow post as ${granted.asAccount.name} through $driver',
     Deny(:final action, :final why) => 'deny ${_actionName(action)}: $why',
   };
 }

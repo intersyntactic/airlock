@@ -19,7 +19,7 @@ import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
 import 'package:is_flight_director_service/is_flight_director_service.dart';
 import 'package:is_node_vocabulary/is_node_vocabulary.dart'
     show DecidedBy, PersonAccounts, RuleName;
-import 'package:is_sign_in_vocabulary/is_sign_in_vocabulary.dart' show SignIn;
+import 'package:is_account_vocabulary/is_account_vocabulary.dart' show Account;
 import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
     show AddressPrefix, Origin, PathPrefix, WebPath;
 import 'package:test/test.dart';
@@ -31,9 +31,9 @@ final _trajectory = fakeTrajectoryId(Uint8List.fromList([1, 2, 3]));
 final _admission = fakeEntryId(Uint8List.fromList([4, 5, 6]));
 final _site = Origin.parse('https://api.example')!;
 final _otherSite = Origin.parse('https://other.example')!;
-final _signIn = SignIn.parse('cam-teams')!;
-final _startingModel = ModelAndSignIn(
-  signIn: ModelSignInName.parse('starting-sign-in')!,
+final _account = Account.parse('cam-teams')!;
+final _startingModel = ModelAndAccount(
+  account: Account.parse('starting-account')!,
   model: ModelName.parse('claude-opus-5-5')!,
 );
 final _rulesEntry = fakeEntryId(Uint8List.fromList([9, 9, 9]));
@@ -72,7 +72,7 @@ TrajectoryMakeup _makeup({Iterable<ProgramName> programsItMayRun = const []}) =>
 
 RulesVersion _rulesVersion({
   Iterable<Rule> rules = const [],
-  ModelAndSignIn? startingModel,
+  ModelAndAccount? startingModel,
 }) => RulesVersion(
   _rulesEntry,
   RulesTable.of(
@@ -104,7 +104,7 @@ MayMakeWebRequests _webRequestsRow(String name, GrantToMakeWebRequests grant) =>
 GrantToMakeWebRequests _grantRequestsTo(Origin origin, String prefix) =>
     GrantToMakeWebRequests(
       ToAddressesUnder(AddressPrefix.of(origin, PathPrefix.parse(prefix)!)),
-      GoesAsSignIn(_signIn),
+      GoesAsAccount(_account),
       keeps: _keepsWholeBody,
     );
 
@@ -112,7 +112,7 @@ ProposedRequest _postTo(Origin origin, String path) => ProposedRequest.change(
   origin,
   method: ChangingMethod.post,
   path: WebPath.parse(path)!,
-  signIn: _signIn,
+  account: _account,
 );
 
 MakeWebRequestsAction _makes(List<ProposedRequest> requests) =>
@@ -123,7 +123,7 @@ FetchAction _fetch(Origin origin, String path) => FetchAction(
     origin,
     path: WebPath.parse(path)!,
     keep: BodyToKeep.none,
-    signIn: _signIn,
+    account: _account,
   ),
 );
 
@@ -257,7 +257,7 @@ void main() {
           'own-endpoint',
           GrantToMakeWebRequests(
             ToTrajectoryConversation.of([_site])!,
-            GoesAsSignIn(_signIn),
+            GoesAsAccount(_account),
             keeps: _keepsWholeBody,
           ),
         ),
@@ -314,19 +314,19 @@ void main() {
           'own-endpoint',
           GrantToMakeWebRequests(
             ToTrajectoryConversation.of([_site])!,
-            GoesAsSignIn(_signIn),
+            GoesAsAccount(_account),
             keeps: _keepsWholeBody,
           ),
         ),
       ],
     );
 
-    test("grants the post as the row's sign-in, under that row", () {
+    test("grants the post as the row's account, under that row", () {
       final grants = _grants(version: version(), postEndpoint: endpoint);
       expect(
         grants.onPost(_trajectory, post),
         isA<GrantPost>()
-            .having((g) => g.signIn, 'signIn', _signIn)
+            .having((g) => g.account, 'account', _account)
             .having((g) => g.by, 'by', _byRow('own-endpoint')),
       );
     });
@@ -350,7 +350,7 @@ void main() {
         isA<Refuse>().having(
           (r) => r.reason.why,
           'why',
-          'no sign-in to post as',
+          'no account to post as',
         ),
       );
     });
@@ -367,7 +367,7 @@ void main() {
                 FromAddressesUnder(
                   AddressPrefix.of(_site, PathPrefix.parse('/docs/')!),
                 ),
-                GoesAsSignIn(_signIn),
+                GoesAsAccount(_account),
                 keeps: _keepsWholeBody,
               ),
             ),
@@ -400,7 +400,7 @@ void main() {
               'drive-file',
               GrantToFetch(
                 FromPathsMatching.of(_site, [pattern])!,
-                GoesAsSignIn(_signIn),
+                GoesAsAccount(_account),
                 keeps: _keepsWholeBody,
               ),
             ),
@@ -533,8 +533,8 @@ void main() {
         'has been allowed', () {
       final grants = _grants(
         version: _rulesVersion(
-          startingModel: ModelAndSignIn(
-            signIn: ModelSignInName.parse('cam-teams')!,
+          startingModel: ModelAndAccount(
+            account: Account.parse('cam-teams')!,
             model: ModelName.parse('claude-opus-5-5')!,
           ),
         ),
@@ -551,7 +551,7 @@ void main() {
           (g) => g.settings,
           'settings',
           isA<CallGoesAsStartingModel>()
-              .having((s) => s.settings.signIn.name, 'signIn', 'cam-teams')
+              .having((s) => s.settings.account.name, 'account', 'cam-teams')
               .having(
                 (s) => s.settings.model.value,
                 'model',
