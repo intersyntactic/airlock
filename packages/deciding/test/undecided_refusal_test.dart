@@ -6,6 +6,7 @@ import 'package:is_agent_loop_entries/is_agent_loop_entries.dart';
 import 'package:is_content_id/is_content_id.dart';
 import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
     show Driver, FileDriver, ModelDriver, ProgramDriver, WebDriver;
+import 'package:is_flight_director_deciding/is_flight_director_deciding.dart';
 import 'package:is_flight_director_entries/is_flight_director_entries.dart';
 import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
     show DecisionBody, DenyHead, DriverName;

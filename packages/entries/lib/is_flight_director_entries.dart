@@ -5,11 +5,12 @@
 ///
 /// A driver reads its allows with
 /// [FlightDirectorDecisionOnAction.readForDriver], handing it the take
-/// loop's driver. The writer side, [ProposalToDecide.read], the rulings and
-/// [ProposalToDecide.decided], is public, so a driver's tests write real
-/// decision bytes through it.
+/// loop's driver and the trajectory now wearing its suit. Each allow and
+/// deny is built through its case's `of`, and a decision or refusal from
+/// the stored bytes of the entry it answers, so a driver's tests write real
+/// decision bytes through the same factories the flight director uses.
 ///
-/// What it decides on comes from elsewhere: the proposal and model request
+/// What it describes comes from elsewhere: the proposal and model request
 /// from `is_agent_loop_entries`, the action from `is_action_vocabulary`,
 /// what let it through, why it was denied and what it changes from
 /// `is_flight_rules`, a post's grant from `is_conversation_vocabulary`, and

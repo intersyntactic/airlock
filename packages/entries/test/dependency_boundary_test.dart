@@ -57,8 +57,6 @@ bool _allowed(String target) {
       'is_outcome_vocabulary',
       'is_program_request_vocabulary',
       'is_relative_path_vocabulary',
-      'is_sign_in_vocabulary',
-      'is_trajectory_os_user_vocabulary',
       'is_web_request_vocabulary',
     }.contains(uri.pathSegments.first),
     '' => !uri.isAbsolute && !uri.pathSegments.contains('..'),

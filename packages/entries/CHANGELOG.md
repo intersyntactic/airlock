@@ -10,7 +10,7 @@
   reading the rest, and takes the driver from `is_driver_unit_take_loop`.
 - An allowed post holds a `GrantToPostAsWebRequests`, so it can't hold a
   post through a driver.
-- An allowed run names the file it starts: `GrantRun` takes the
+- An allowed run names the file it starts: `AllowedRun.of` takes the
   `ProgramsFolder` the program is started from, and `AllowedRun.file` is
   that folder and the proposal's program name, an `AbsoluteProgramPath`
   recorded as the run's `file`. A recorded run whose file is not the one
@@ -23,3 +23,10 @@
   `wornBy`, and an allow to the driver decided on any other trajectory
   is `NotForThisWearing`: it was decided under that wearing's terms, such
   as its network, so it is never carried out in another.
+- Holds only the entries and how they are read and built. Each allow and
+  deny is built through its case's `of`, `GrantedWebRequests.of` and
+  `GrantedFetch.of` bind requests to their rules, a decision is built by
+  `FlightDirectorDecisionOnAction.answering` and a refusal by
+  `notAProposal`, `decidingFailed` or `onTrajectoryNeverDecided`, each from
+  the stored bytes of the entry it answers, whose id it works out itself.
+  How the flight director decides is no longer here.

@@ -24,6 +24,11 @@ sealed class FlightDirectorDecisionEntry {
   ]) => _readEntry(_decisionBody(body, field), field);
 }
 
+/// The id the logbook names [stored] by: [ObjectId.of] its bytes, header and
+/// body together.
+EntryId _idOfStored(Uint8List stored) =>
+    EntryId.parse(ObjectId.of(stored).hex)!; // same digest
+
 /// [body] as is_logbook_vocabulary reads a decision: its head, then the
 /// bytes after it.
 DecisionBody _decisionBody(Uint8List body, String field) =>
@@ -62,24 +67,43 @@ FlightDirectorDecisionEntry _readEntry(DecisionBody parsed, String field) {
 /// answering [entry], [outcomeToJson], extends it, so the loop that wrote
 /// [entry] is answered.
 ///
-/// Made only from what the flight director read:
-/// [NotAProposalToDecide.refused], [ProposalToDecide.refusedAsDecidingFailed],
-/// or [onTrajectoryNeverDecided] from the stored bytes, so [entry] is always
-/// the id of an entry the flight director holds. Read back by
-/// [FlightDirectorDecisionEntry.readFromHistory].
+/// Made only from the stored bytes the flight director read, by
+/// [notAProposal], [decidingFailed] or [onTrajectoryNeverDecided], so
+/// [entry] is always the id of an entry the flight director holds. Read
+/// back by [FlightDirectorDecisionEntry.readFromHistory].
 final class FlightDirectorRefusalOfUndecidedEntry
     extends FlightDirectorDecisionEntry {
   const FlightDirectorRefusalOfUndecidedEntry._(this.entry, this.why);
 
+  /// [storedRequest], the bytes the logbook stored (`<kind>`, `<previous>`,
+  /// then the body), refused because it is not a proposal: [why] names
+  /// where the bad value was and what was wanted, never the value.
+  static FlightDirectorRefusalOfUndecidedEntry notAProposal(
+    Uint8List storedRequest,
+    String why,
+  ) => FlightDirectorRefusalOfUndecidedEntry._(
+    _idOfStored(storedRequest),
+    NotAProposal._(why),
+  );
+
+  /// [storedProposal], read as a proposal, refused because deciding it
+  /// threw. Its words are fixed, so what threw stays in the flight
+  /// director's own log and never reaches the loop.
+  static FlightDirectorRefusalOfUndecidedEntry decidingFailed(
+    Uint8List storedProposal,
+  ) => FlightDirectorRefusalOfUndecidedEntry._(
+    _idOfStored(storedProposal),
+    const DecidingFailed._(),
+  );
+
   /// [storedRequest], the bytes the logbook stored for an entry on a
   /// trajectory the flight director will never decide, refused because
-  /// [because]. Its id is [ObjectId.of] those bytes, as
-  /// [ProposalToDecide.read] names it; never passed in.
+  /// [because].
   static FlightDirectorRefusalOfUndecidedEntry onTrajectoryNeverDecided(
     Uint8List storedRequest,
     TrajectoryNeverDecided because,
   ) => FlightDirectorRefusalOfUndecidedEntry._(
-    EntryId.parse(ObjectId.of(storedRequest).hex)!, // same digest
+    _idOfStored(storedRequest),
     OnTrajectoryNeverDecided._(because),
   );
 
@@ -238,7 +262,7 @@ enum _NotDecidedCase implements _WireCase {
 /// says: it is the dispatch source. With no outcome written after it, the
 /// logbook shows the action was cut short.
 ///
-/// Made only by [ProposalToDecide.decided], or read back by
+/// Made by [answering] from the stored proposal, or read back by
 /// [FlightDirectorDecisionEntry.readFromHistory] or [readForDriver].
 final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
   const FlightDirectorDecisionOnAction._(
@@ -247,6 +271,21 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
     this.decision, {
     required this.proposed,
   });
+
+  /// [decision] on [storedProposal], the bytes the logbook stored for the
+  /// proposal (`<kind>`, `<previous>`, then the body), on [trajectory] at
+  /// [place]. [proposed] is worked out from those bytes, never passed in.
+  static FlightDirectorDecisionOnAction answering(
+    Uint8List storedProposal, {
+    required TrajectoryId trajectory,
+    required PlaceInTrajectory place,
+    required Decision decision,
+  }) => FlightDirectorDecisionOnAction._(
+    trajectory,
+    place,
+    decision,
+    proposed: _idOfStored(storedProposal),
+  );
 
   /// The kind of the logbook entry the flight director keeps it as.
   static final SenderWritableKind kind = Kind.flightDirectorDecisionOnAction;

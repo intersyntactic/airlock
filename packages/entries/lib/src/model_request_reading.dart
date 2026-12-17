@@ -20,9 +20,9 @@ sealed class ModelRequestReading {
 /// against, so the entries [reads] names are the ones checked. Made only
 /// inside this package: by [of], which checks, or read back from a
 /// decision, as the flight director recorded it. It names no trajectory
-/// and [of] checks none: [ProposalToDecide.decided] compares the
-/// trajectory its entries were read from with the call's, and that label
-/// is only as true as the reader that set it.
+/// and [of] checks none: the flight director compares the trajectory its
+/// entries were read from with the call's, and that label is only as true
+/// as the reader that set it.
 final class ModelRequestAsRead extends ModelRequestReading {
   ModelRequestAsRead._(this.call, Iterable<EntryId> pieces)
     : pieces = List.unmodifiable(pieces.toSet());
