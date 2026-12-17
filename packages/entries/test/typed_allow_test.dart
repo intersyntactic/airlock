@@ -347,6 +347,13 @@ void main() {
       expect((taken as AllowedRun).file, gitFile); // cast-ok: decided granting
     });
 
+    test("is in the decision's log line, beside the program's name", () {
+      final d = decide(
+        proposalOf(RunAction(ProgramName.parse('git')!, Args.parse(['log'])!)),
+      );
+      expect(d.describe(), contains('run git as /usr/bin/git'));
+    });
+
     test('a recorded run with a missing or relative file is refused', () {
       final d = decide(
         proposalOf(RunAction(ProgramName.parse('git')!, Args.parse(['log'])!)),

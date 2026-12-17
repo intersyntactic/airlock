@@ -357,8 +357,8 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
       'allow read bytes $path to $driver',
     AllowedWrite(:final file, :final driver) =>
       'allow write ${file.path} (${file.text.length} characters) to $driver',
-    AllowedRun(:final program, :final driver) =>
-      'allow run ${program.value} to $driver',
+    AllowedRun(:final program, :final file, :final driver) =>
+      'allow run ${program.value} as $file to $driver',
     AllowedWebRequests(:final granted, :final driver) =>
       'allow ${granted.requests.length} web request(s) to '
           '${{for (final r in granted.requests) r.request.proposed.origin.value}.join(', ')} '
