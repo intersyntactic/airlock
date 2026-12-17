@@ -4,7 +4,9 @@ import 'dart:typed_data';
 import 'package:is_action_vocabulary/is_action_vocabulary.dart'
     show ModelRequestEntryId;
 import 'package:is_agent_loop_entries/is_agent_loop_entries.dart'
-    show ModelRequestFromPieces;
+    show ModelRequestFromPieces, ModelRequestPiece;
+import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
+    show Kind, SenderWritableKind;
 import 'package:is_flight_director_entries/is_flight_director_entries.dart';
 import 'package:is_flight_rules/is_flight_rules.dart'
     show
@@ -32,7 +34,7 @@ void main() {
   ({ModelRequestEntryId call, List<Uint8List> entries}) namingLast(
     Uint8List last, {
     String lastText = ' Now.',
-    String kind = ModelRequestFromPieces.kind,
+    SenderWritableKind? kind,
   }) {
     final named = requestNaming(
       systemPrompt: [system],
@@ -72,7 +74,7 @@ void main() {
   });
 
   test('an entry the request does not name is not listed', () {
-    final extra = storedEntry('model-request-piece', '{"text": "spare"}');
+    final extra = storedEntry(ModelRequestPiece.kind, '{"text": "spare"}');
     final read = asNamed(asked.call, [...asked.entries, extra]);
     expect(read.reads, isNot(contains(idOfStored(extra))));
     expect(read.reads.length, 4);
@@ -105,8 +107,15 @@ void main() {
   });
 
   test('each way an entry fails names that entry, and only it', () {
-    final wrongKind = storedEntry('model-request', '{"text": " Now."}');
-    final badJson = storedEntry('model-request-piece', '{"text": 1}');
+    final wrongKind = storedEntry(
+      ModelRequestFromPieces.kind,
+      '{"text": " Now."}',
+    );
+    final badJson = storedEntry(ModelRequestPiece.kind, '{"text": 1}');
+    final extraKey = storedEntry(
+      ModelRequestPiece.kind,
+      '{"text": " Now.", "more": 1}',
+    );
     final noLines = Uint8List.fromList(utf8.encode('one line only'));
     final notUtf8 = Uint8List.fromList([
       ...utf8.encode('model-request-piece\nbefore\n'),
@@ -121,13 +130,21 @@ void main() {
     final missingRequest = namingLast(pieceSaying(' Now.'));
     final requestOfWrongKind = namingLast(
       pieceSaying(' Now.'),
-      kind: 'model-request-piece',
+      kind: ModelRequestPiece.kind,
     );
     final unreadableRequest = (
       call: ModelRequestEntryId(
-        request: idOfStored(storedEntry('model-request', 'not json')),
+        request: idOfStored(
+          storedEntry(ModelRequestFromPieces.kind, 'not json'),
+        ),
       ),
-      entries: [storedEntry('model-request', 'not json')],
+      entries: [storedEntry(ModelRequestFromPieces.kind, 'not json')],
+    );
+    final requestOfWrongShape = (
+      call: ModelRequestEntryId(
+        request: idOfStored(storedEntry(ModelRequestFromPieces.kind, '{}')),
+      ),
+      entries: [storedEntry(ModelRequestFromPieces.kind, '{}')],
     );
     for (final (call, entries, failed, kind) in [
       (
@@ -153,6 +170,18 @@ void main() {
         namingLast(wrongKind).entries,
         idOfStored(wrongKind),
         ModelRequestEntryOfWrongKind,
+      ),
+      (
+        requestOfWrongShape.call,
+        requestOfWrongShape.entries,
+        requestOfWrongShape.call.request,
+        ModelRequestEntryUnreadable,
+      ),
+      (
+        namingLast(extraKey).call,
+        namingLast(extraKey).entries,
+        idOfStored(extraKey),
+        ModelRequestEntryUnreadable,
       ),
       (
         namingLast(badJson).call,
@@ -222,7 +251,7 @@ void main() {
   });
 
   test('the first entry to fail, in reads order, is the one named', () {
-    final badSystem = storedEntry('other', '{}');
+    final badSystem = storedEntry(Kind.parse('other')!, '{}');
     final last = pieceSaying(' Now.');
     final named = requestNaming(
       systemPrompt: [badSystem],

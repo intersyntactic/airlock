@@ -34,7 +34,7 @@ final addressed = AllowHead(
 
 /// An entry of [kind] holding [body], as the logbook stores it: its kind,
 /// the entry before it (named by [previous]), then the body.
-Uint8List storedEntry(String kind, String body, {String previous = 'before'}) =>
+Uint8List storedEntry(Kind kind, String body, {String previous = 'before'}) =>
     utf8.encode('$kind\n${fixtureEntryId(previous).hex}\n$body');
 
 /// [stored]'s id, as the logbook names it: the sha256 of its bytes.
@@ -44,26 +44,28 @@ EntryId idOfStored(Uint8List stored) =>
 /// A model request piece holding [text], after the entry named [previous].
 Uint8List pieceSaying(String text, {String previous = 'before'}) => storedEntry(
   ModelRequestPiece.kind,
-  jsonEncode(ModelRequestPiece(text).toJson()),
+  jsonEncode(ModelRequestPiece.of(text)!.toJson()),
   previous: previous,
 );
 
 /// A model request naming [systemPrompt] and [request], piece entries as
 /// stored, each text's sha256 that of [systemPromptText] and
-/// [requestText], stored as [kind]; and the call that names it.
+/// [requestText], stored as [kind] (a model request when null); and the
+/// call that names it.
 ({ModelRequestEntryId call, Uint8List request}) requestNaming({
   required List<Uint8List> systemPrompt,
   required String systemPromptText,
   required List<Uint8List> request,
   required String requestText,
-  String kind = ModelRequestFromPieces.kind,
+  SenderWritableKind? kind,
 }) {
-  TextFromPieces textOf(List<Uint8List> pieces, String text) => TextFromPieces(
-    pieces: [for (final piece in pieces) idOfStored(piece)],
-    sha256: ObjectId.of(utf8.encode(text)),
-  );
+  TextFromPieces textOf(List<Uint8List> pieces, String text) =>
+      TextFromPieces.of(
+        pieces: [for (final piece in pieces) idOfStored(piece)],
+        sha256: ObjectId.of(utf8.encode(text)),
+      )!;
   final stored = storedEntry(
-    kind,
+    kind ?? ModelRequestFromPieces.kind,
     jsonEncode(
       ModelRequestFromPieces(
         systemPrompt: textOf(systemPrompt, systemPromptText),

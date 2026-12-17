@@ -19,7 +19,14 @@ import 'package:is_file_request_vocabulary/is_file_request_vocabulary.dart';
 import 'package:is_flight_director_entries/is_flight_director_entries.dart';
 import 'package:is_flight_rules/is_flight_rules.dart';
 import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
-    show AllowHead, DecisionBody, DecisionHead, DenyHead, DriverName;
+    show
+        AllowHead,
+        DecisionBody,
+        DecisionHead,
+        DenyHead,
+        DriverName,
+        Kind,
+        SenderWritableKind;
 import 'package:is_model_vocabulary/is_model_vocabulary.dart';
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
 import 'package:is_pool_user_vocabulary/is_pool_user_vocabulary.dart' show Suit;
@@ -75,7 +82,7 @@ List<ModelRequestNotAsNamed> modelRequestRefusals() {
   ) => notAsNamed(named.call, [named.request, ...pieces]);
   ({ModelRequestEntryId call, Uint8List request}) naming({
     String requestText = 'Say hi.',
-    String kind = ModelRequestFromPieces.kind,
+    SenderWritableKind? kind,
   }) => requestNaming(
     systemPrompt: [system],
     systemPromptText: 'You are terse.',
@@ -86,7 +93,7 @@ List<ModelRequestNotAsNamed> modelRequestRefusals() {
   final unreadable = storedEntry(ModelRequestFromPieces.kind, '[]');
   return [
     notAsNamed(naming().call, [system, hi]),
-    refused(naming(kind: 'other'), [system, hi]),
+    refused(naming(kind: Kind.parse('other')!), [system, hi]),
     refused((
       call: ModelRequestEntryId(request: idOfStored(unreadable)),
       request: unreadable,

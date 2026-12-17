@@ -117,7 +117,7 @@ final class ProposalToDecide implements ReadToDecide {
     };
   }
 
-  static final _proposalKind = Kind.parse(ActionProposedByAgentLoop.kind);
+  static final _proposalKind = ActionProposedByAgentLoop.kind;
 
   @override
   final EntryId id;

@@ -97,8 +97,8 @@ final class ModelRequestAsRead extends ModelRequestReading {
 
   /// [bytes] as the logbook stores an entry, split into its kind and body;
   /// null when they don't split into kind, previous and body, or aren't
-  /// UTF-8.
-  static ({String kind, String body})? _kindAndBody(Uint8List bytes) {
+  /// UTF-8. The kind is null when its line names no kind.
+  static ({Kind? kind, String body})? _kindAndBody(Uint8List bytes) {
     final first = bytes.indexOf(0x0a);
     final second = first < 0 ? -1 : bytes.indexOf(0x0a, first + 1);
     if (second < 0) return null;
@@ -106,7 +106,7 @@ final class ModelRequestAsRead extends ModelRequestReading {
       // The previous line is decoded only to refuse bytes that aren't UTF-8.
       utf8.decode(Uint8List.sublistView(bytes, first + 1, second));
       return (
-        kind: utf8.decode(Uint8List.sublistView(bytes, 0, first)),
+        kind: Kind.read(utf8.decode(Uint8List.sublistView(bytes, 0, first))),
         body: utf8.decode(Uint8List.sublistView(bytes, second + 1)),
       );
     } on FormatException {
@@ -119,7 +119,7 @@ final class ModelRequestAsRead extends ModelRequestReading {
   /// first that fails, or null.
   static ModelRequestNotAsNamed? _readPieces(
     TextFromPieces text,
-    Map<EntryId, ({String kind, String body})?> byId,
+    Map<EntryId, ({Kind? kind, String body})?> byId,
     List<String> texts,
   ) {
     for (final piece in text.pieces) {

@@ -249,9 +249,7 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
   });
 
   /// The kind of the logbook entry the flight director keeps it as.
-  static final SenderWritableKind kind = Kind.parse(
-    'flight-director-decision-on-action',
-  )!; // a kind's letters
+  static final SenderWritableKind kind = Kind.flightDirectorDecisionOnAction;
 
   final TrajectoryId trajectoryId;
   final PlaceInTrajectory place;
