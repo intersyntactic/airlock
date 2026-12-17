@@ -2,46 +2,32 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:is_flight_director_service/is_flight_director_service.dart';
+import 'package:is_action_vocabulary/is_action_vocabulary.dart' show ReadAction;
+import 'package:is_agent_loop_entries/is_agent_loop_entries.dart'
+    show ProposedForAnIntent;
 import 'package:is_content_id/is_content_id.dart' show ObjectId;
+import 'package:is_flight_director_service/is_flight_director_service.dart';
 import 'package:is_logbook_client/is_logbook_client.dart';
-import 'package:is_logbook_format/is_logbook_format.dart'
+import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
     show
-        Kind,
         RefusalWithoutDetail,
         RefusedTrajectoryClosed,
         RefusedWithoutDetail,
+        SenderWritableKind,
         WriteRefusal;
-import 'package:is_shapes/is_shapes.dart' show TrajectoryId;
 import 'package:test/test.dart';
 
-import 'fake_ids.dart';
-
-Entry _entry(
-  String kind,
-  ObjectId? previous,
-  Object? body, {
-  TrajectoryId? trajectory,
-}) {
-  final recorded = Uint8List.fromList([
-    ...utf8.encode('$kind\n${previous?.hex ?? '-'}\n'),
-    ...utf8.encode(jsonEncode(body)),
-  ]);
-  return Entry(
-    id: ObjectId.of(recorded),
-    kind: Kind.parse(kind)!,
-    previous: previous,
-    trajectory: trajectory,
-    recorded: recorded,
-  );
-}
+import 'fixtures.dart';
 
 /// Sends nothing anywhere; a proposal refused while deciding never reaches
 /// a write through it.
 final class _SendsNowhere implements SendsToTheLogbook {
   @override
-  Future<ObjectId> send(String kind, Uint8List body, {ObjectId? previous}) =>
-      throw StateError('nothing should be sent through the airlock here');
+  Future<ObjectId> send(
+    SenderWritableKind kind,
+    Uint8List body, {
+    ObjectId? previous,
+  }) => throw StateError('nothing should be sent through the airlock here');
 }
 
 /// Refuses every decision with [refusal], and sends nothing else.
@@ -52,8 +38,12 @@ final class _RefusesDecisions implements SendsToTheLogbook {
   var decisions = 0;
 
   @override
-  Future<ObjectId> send(String kind, Uint8List body, {ObjectId? previous}) {
-    if (kind != AirlockDecisionOnAction.kind) {
+  Future<ObjectId> send(
+    SenderWritableKind kind,
+    Uint8List body, {
+    ObjectId? previous,
+  }) {
+    if (kind != FlightDirectorDecisionOnAction.kind) {
       throw StateError('only decisions are sent here, not $kind');
     }
     decisions++;
@@ -61,60 +51,32 @@ final class _RefusesDecisions implements SendsToTheLogbook {
   }
 }
 
-Never _unexpected(TrajectoryId _, Reach _) =>
+Never _unexpected(Object? _, Object? _) =>
+    throw StateError('only a read is proposed here');
+
+Never _unexpectedOfThree(Object? _, Object? _, Object? _) =>
     throw StateError('only a read is proposed here');
 
 /// A rules version, one trajectory admitted and assigned, and a read
 /// proposed on it, as the service reads them.
 ({List<Entry> backlog, Entry proposal}) _oneProposal() {
-  final rulesVersion = _entry('rules-version', null, {
-    'format': 'v1',
-    'startingModel': {'signIn': 'nick-claude-team', 'model': 'claude-opus-5-5'},
-    'people': <String, Object?>{},
-    'rules': <Object?>[],
-  });
-  final admitted = _entry('event-admitted-to-mission', null, {
-    'decisionFormat': 2,
-    'event': ObjectId.of(utf8.encode('fake event')).hex,
-    'by': 'rules',
-    'translatedEvent': {
-      'case': 'message-said',
-      'addressInExternalSystem': 'fake:address',
-    },
-    'startsMission': true,
-    'startsTrajectory': true,
-    'trajectoryMakeup': {
-      'programsNetwork': 'noNetworkOfTheirOwn',
-      'programsItMayRun': <String>['dart'],
-      'programsItNeeds': <String>[],
-      'givenTools': <Object?>[],
-    },
-    'startsTurn': true,
-  });
-  final trajectory = fakeTrajectoryId(admitted.recorded);
-  final assigned = _entry('users-assigned-to-trajectory', null, {
-    'trajectory': trajectory.hex,
-    'mission': fakeMissionId(admitted.recorded).hex,
-    'loopUser': 'loop-1',
-    'suit': 'suit-1',
-  }, trajectory: trajectory);
-  final proposal = _entry(ActionProposedByAgentLoop.kind, assigned.id, {
-    'program': 'read',
-    'place': [0, 0, 0],
-    'input': 'a.txt',
-  }, trajectory: trajectory);
+  final rulesVersion = rulesVersionEntry();
+  final (entry: admitted, :trajectory, :mission, event: _) =
+      admittedStartingTrajectory();
+  final assigned = assignedEntry(trajectory, mission);
+  final proposal = proposalEntry(assigned.id, trajectory);
   return (backlog: [rulesVersion, admitted, assigned], proposal: proposal);
 }
 
 /// Runs the service over [_oneProposal] with its decisions sent to
 /// [sends] and the read granted, until it writes one refusal; returns it.
 /// Fails if the service stops first.
-Future<AirlockRefusalOfUndecidedEntry> _refusalWhenDecisionIsRefused(
+Future<FlightDirectorRefusalOfUndecidedEntry> _refusalWhenDecisionIsRefused(
   SendsToTheLogbook sends, {
   DateTime Function()? now,
 }) async {
   final (:backlog, :proposal) = _oneProposal();
-  final refused = Completer<AirlockRefusalOfUndecidedEntry>();
+  final refused = Completer<FlightDirectorRefusalOfUndecidedEntry>();
   final drain = StreamController<void>();
   final entryIndex = EntryIndex();
   final service = runAirlockService(
@@ -137,20 +99,21 @@ Future<AirlockRefusalOfUndecidedEntry> _refusalWhenDecisionIsRefused(
     writeAllowedCallSettingsChoice: (_) =>
         throw StateError('no call settings are chosen here'),
     writeRefusedCallSettingsChoice: (_) async {},
+    agency: testAgency,
     modelDriverOf: (_) => null,
     onRead: (_, _) => const GrantRead(by: null),
     onWrite: _unexpected,
-    onStart: _unexpected,
+    onRun: _unexpectedOfThree,
     onWebRequests: _unexpected,
     onFetch: _unexpected,
-    onModelCall: _unexpected,
-    onReply: _unexpected,
+    onModelCall: _unexpectedOfThree,
+    onPost: _unexpected,
     drainOn: drain.stream,
     now: now ?? DateTime.now,
   );
   final refusal = await Future.any([
     refused.future,
-    service.then<AirlockRefusalOfUndecidedEntry>(
+    service.then<FlightDirectorRefusalOfUndecidedEntry>(
       (_) => fail('the service stopped before refusing'),
     ),
   ]).timeout(const Duration(seconds: 5));
@@ -190,52 +153,23 @@ void main() {
 
   test('a proposal whose deciding throws is refused, and the service goes '
       'on to the next proposal instead of stopping', () async {
-    final rulesVersion = _entry('rules-version', null, {
-      'format': 'v1',
-      'startingModel': {
-        'signIn': 'nick-claude-team',
-        'model': 'claude-opus-5-5',
-      },
-      'people': <String, Object?>{},
-      'rules': <Object?>[],
-    });
-    final admitted = _entry('event-admitted-to-mission', null, {
-      'decisionFormat': 2,
-      'event': ObjectId.of(utf8.encode('fake event')).hex,
-      'by': 'rules',
-      'translatedEvent': {
-        'case': 'message-said',
-        'addressInExternalSystem': 'fake:address',
-      },
-      'startsMission': true,
-      'startsTrajectory': true,
-      'trajectoryMakeup': {
-        'programsNetwork': 'noNetworkOfTheirOwn',
-        'programsItMayRun': <String>['dart'],
-        'programsItNeeds': <String>[],
-        'givenTools': <Object?>[],
-      },
-      'startsTurn': true,
-    });
-    final trajectory = fakeTrajectoryId(admitted.recorded);
-    final assigned = _entry('users-assigned-to-trajectory', null, {
-      'trajectory': trajectory.hex,
-      'mission': fakeMissionId(admitted.recorded).hex,
-      'loopUser': 'loop-1',
-      'suit': 'suit-1',
-    }, trajectory: trajectory);
-    final first = _entry(ActionProposedByAgentLoop.kind, assigned.id, {
-      'program': 'read',
-      'place': [0, 0, 0],
-      'input': 'first.txt',
-    }, trajectory: trajectory);
-    final second = _entry(ActionProposedByAgentLoop.kind, first.id, {
-      'program': 'read',
-      'place': [0, 0, 1],
-      'input': 'second.txt',
-    }, trajectory: trajectory);
+    final rulesVersion = rulesVersionEntry();
+    final (entry: admitted, :trajectory, :mission, event: _) =
+        admittedStartingTrajectory();
+    final assigned = assignedEntry(trajectory, mission);
+    final first = proposalEntry(
+      assigned.id,
+      trajectory,
+      action: ReadAction(RelativePath.parse('first.txt')!),
+    );
+    final second = proposalEntry(
+      first.id,
+      trajectory,
+      action: ReadAction(RelativePath.parse('second.txt')!),
+      place: ProposedForAnIntent.at(0, 0, 1),
+    );
 
-    final refused = <AirlockRefusalOfUndecidedEntry>[];
+    final refused = <FlightDirectorRefusalOfUndecidedEntry>[];
     final said = <String>[];
     final bothRefused = Completer<void>();
     final drain = StreamController<void>();
@@ -267,14 +201,15 @@ void main() {
       writeAllowedCallSettingsChoice: (_) =>
           throw StateError('no call settings are chosen here'),
       writeRefusedCallSettingsChoice: (_) async {},
+      agency: testAgency,
       modelDriverOf: (_) => null,
       onRead: (_, _) => throw StateError('a ruling broke'),
       onWrite: _unexpected,
-      onStart: _unexpected,
+      onRun: _unexpectedOfThree,
       onWebRequests: _unexpected,
       onFetch: _unexpected,
-      onModelCall: _unexpected,
-      onReply: _unexpected,
+      onModelCall: _unexpectedOfThree,
+      onPost: _unexpected,
       drainOn: drain.stream,
     );
 

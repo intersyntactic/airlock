@@ -1,7 +1,7 @@
 name: test
 
-# The flight director service, and is_flight_director_entries, the logbook
-# entries it writes. The service runs on both hosts,
+# The flight director service, is_flight_director_entries, the logbook
+# entries it writes, and is_flight_director_deciding, how it decides. The service runs on both hosts,
 # because the tests run a real logbook service, which knows a sender by the
 # user at the other end of its Unix socket, and Linux and macOS answer that
 # question differently. Each program in bin/ is compiled, which catches a
@@ -38,9 +38,9 @@ jobs:
           done
         working-directory: packages/service
 
-  # is_flight_director_entries resolves on its own until it joins the
-  # workspace. Pure Dart with no logbook service, so one host is enough;
-  # the dry run catches what pub.dev would refuse before a tag does.
+  # is_flight_director_entries, published from this workspace. Pure Dart
+  # with no logbook service, so one host is enough; the dry run catches
+  # what pub.dev would refuse before a tag does.
   entries:
     runs-on: ubuntu-latest
     defaults:
@@ -54,8 +54,8 @@ jobs:
       - run: dart test
       - run: dart pub publish --dry-run
 
-  # The flight director's deciding, kept apart from its entries until the
-  # service moves onto them; it builds against the entries at this commit.
+  # The flight director's deciding, never published; it builds against the
+  # entries at this commit.
   deciding:
     runs-on: ubuntu-latest
     defaults:

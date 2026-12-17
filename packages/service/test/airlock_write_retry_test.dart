@@ -2,20 +2,24 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:is_flight_director_service/is_flight_director_service.dart';
+import 'package:is_action_vocabulary/is_action_vocabulary.dart' show ReadAction;
 import 'package:is_content_id/is_content_id.dart' show ObjectId;
-import 'package:is_logbook_format/is_logbook_format.dart'
+import 'package:is_flight_director_service/is_flight_director_service.dart';
+import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
     show
+        Kind,
         RefusalWithoutDetail,
         RefusedDecidedAgain,
         RefusedMissionEnded,
         RefusedTrajectoryClosed,
         RefusedUnknown,
-        RefusedWithoutDetail;
-import 'package:is_shapes/is_shapes.dart' show EntryId;
+        RefusedWithoutDetail,
+        SenderWritableKind;
+import 'package:is_node_vocabulary/is_node_vocabulary.dart'
+    show EntryId, TrajectoryId;
 import 'package:test/test.dart';
 
-import 'fake_ids.dart';
+import 'fixtures.dart';
 
 /// A [SendsToTheLogbook] that runs [_script] one entry per call — an
 /// [Exception] to throw, or an id to return — so a test can make a
@@ -28,7 +32,7 @@ final class _ScriptedLogbook implements SendsToTheLogbook {
 
   @override
   Future<ObjectId> send(
-    String kind,
+    SenderWritableKind kind,
     Uint8List body, {
     ObjectId? previous,
   }) async {
@@ -43,10 +47,15 @@ final class _ScriptedLogbook implements SendsToTheLogbook {
 final class _RecordingLogbook extends _ScriptedLogbook {
   _RecordingLogbook(super._script);
 
-  final sent = <({String kind, Uint8List body, ObjectId? previous})>[];
+  final sent =
+      <({SenderWritableKind kind, Uint8List body, ObjectId? previous})>[];
 
   @override
-  Future<ObjectId> send(String kind, Uint8List body, {ObjectId? previous}) {
+  Future<ObjectId> send(
+    SenderWritableKind kind,
+    Uint8List body, {
+    ObjectId? previous,
+  }) {
     sent.add((kind: kind, body: body, previous: previous));
     return super.send(kind, body, previous: previous);
   }
@@ -54,42 +63,41 @@ final class _RecordingLogbook extends _ScriptedLogbook {
 
 ObjectId _id(String seed) => ObjectId.of(Uint8List.fromList(seed.codeUnits));
 
-Never _unexpected(Reach _) => throw StateError('only a read is proposed here');
+Never _unexpected(Object? _) =>
+    throw StateError('only a read is proposed here');
 
 /// A refused read, decided the one way a decision is made: [Airlock.answerDeny]
 /// only needs a deny [Airlock.writeDecision] already kept.
-final _storedRequest = Uint8List.fromList(
-  utf8.encode(
-    '${ActionProposedByAgentLoop.kind}\n-\n'
-    '${jsonEncode({
-      'program': 'read',
-      'place': [0, 0, 0],
-      'input': 'notes.txt',
-    })}',
-  ),
+final _readAction = ReadAction(RelativePath.parse('notes.txt')!);
+
+final _storedRequest = proposalEntry(
+  _id('assigned'),
+  null,
+  action: _readAction,
+).recorded;
+
+final TrajectoryOnRecord _record = (
+  id: TrajectoryId.startedBy(EntryId.parse(_id('trajectory').hex)!),
+  suit: suitNumbered(1),
+  post: null,
 );
 
-final _record = (
-  id: fakeTrajectoryId(Uint8List.fromList('trajectory'.codeUnits)),
-  suit: Suit.parse('suit-1')!,
-  reply: null,
-);
-
-AirlockDecisionOnAction _decided({
+FlightDirectorDecisionOnAction _decided({
   ReadRuling ruling = const Refuse(RefusedByRules('test')),
 }) {
   return switch (ProposalToDecide.read(_storedRequest, _record)) {
     final ProposalToDecide proposal => proposal.decided(
+      agency: testAgency,
       validUntil: DateTime.utc(2100),
       blocked: const <BlockingEntry>{},
       modelDriverOf: (_) => null,
       onRead: (_) => ruling,
       onWrite: _unexpected,
-      onStart: _unexpected,
+      onRun: _unexpected,
       onWebRequests: _unexpected,
       onFetch: _unexpected,
       onModelCall: _unexpected,
-      onReply: _unexpected,
+      onPost: _unexpected,
     ),
     NotAProposalToDecide(:final why) => throw StateError(why),
   };
@@ -178,7 +186,7 @@ void main() {
       final instead = logbook.sent.last;
       expect(instead.previous, _id('decision'));
       final outcome = readOutcomeOfProposedAction(utf8.decode(instead.body));
-      expect(Program.read.outcomeFromJson(outcome!.result), isA<NothingRan>());
+      expect(_readAction.outcomeFromJson(outcome!.result), isA<NothingRan>());
     });
 
     test('returns false when another outcome answered first', () async {
@@ -211,12 +219,12 @@ void main() {
         );
 
         final expired = logbook.sent.last;
-        expect(expired.kind, outcomeOfProposedActionKind);
+        expect(expired.kind, Kind.outcomeOfProposedAction);
         expect(expired.previous, _id('decision'));
         final outcome = readOutcomeOfProposedAction(utf8.decode(expired.body));
         expect(outcome!.proposed, decision.proposed);
         expect(
-          Program.read.outcomeFromJson(outcome.result),
+          _readAction.outcomeFromJson(outcome.result),
           isA<NothingRan>().having((n) => n.why, 'why', allowExpired.why),
         );
       },
@@ -390,7 +398,7 @@ void main() {
 
       expect(sleeps, hasLength(1));
       expect(logbook.sent, hasLength(3));
-      expect(logbook.sent.last.kind, outcomeOfProposedActionKind);
+      expect(logbook.sent.last.kind, Kind.outcomeOfProposedAction);
       expect(logbook.sent.last.previous, _id('deny'));
     });
   });
@@ -449,7 +457,7 @@ void main() {
       await airlock.answerDeny(_denied(written));
 
       expect(sleeps, hasLength(1));
-      expect(logbook.sent[1].kind, AirlockDecisionOnAction.kind);
+      expect(logbook.sent[1].kind, FlightDirectorDecisionOnAction.kind);
       expect(logbook.sent[2].previous, _id('decision'));
     });
   });
@@ -557,7 +565,7 @@ final class _DarkAfter implements SendsToTheLogbook {
 
   @override
   Future<ObjectId> send(
-    String kind,
+    SenderWritableKind kind,
     Uint8List body, {
     ObjectId? previous,
   }) async {

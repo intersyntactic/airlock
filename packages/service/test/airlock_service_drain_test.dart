@@ -3,16 +3,27 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:is_flight_director_service/is_flight_director_service.dart';
+import 'package:is_action_vocabulary/is_action_vocabulary.dart' show RunAction;
+import 'package:is_agent_loop_entries/is_agent_loop_entries.dart'
+    show ActionProposedByAgentLoop;
 import 'package:is_content_id/is_content_id.dart' show ObjectId;
+import 'package:is_docking_station_entries/is_docking_station_entries.dart'
+    show
+        DockingStationEntryKind,
+        OperatorName,
+        TrajectoryClosedByOperator,
+        encodeDecision;
+import 'package:is_deck_chief_entries/is_deck_chief_entries.dart'
+    show UsersAssignedToTrajectory;
+import 'package:is_flight_director_service/is_flight_director_service.dart';
 import 'package:is_logbook_client/is_logbook_client.dart';
-import 'package:is_logbook_format/is_logbook_format.dart' show Kind;
-import 'package:is_shapes/is_shapes.dart' show EntryId, MissionId, TrajectoryId;
-import 'package:is_unix_socket_user_check/is_unix_socket_user_check.dart'
-    show UserId;
+import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
+    show Kind, SenderWritableKind, UserId;
+import 'package:is_node_vocabulary/is_node_vocabulary.dart'
+    show EntryId, MissionId, TrajectoryId;
 import 'package:test/test.dart';
 
-import 'fake_ids.dart';
+import 'fixtures.dart';
 import 'logbook_service_harness.dart';
 
 /// The bytes of every entry the harness's logbook holds, in order — same
@@ -40,81 +51,43 @@ ObjectId _written(WriteResult result) => switch (result) {
   _ => throw StateError('not written: $result'),
 };
 
-final _rulesVersionJson = {
-  'format': 'v1',
-  'startingModel': {'signIn': 'nick-claude-team', 'model': 'claude-opus-5-5'},
-  'people': <String, Object?>{},
-  'rules': <Object?>[],
-};
-
-final _makeupJson = {
-  'programsNetwork': 'noNetworkOfTheirOwn',
-  'programsItMayRun': <String>['dart'],
-  'programsItNeeds': <String>[],
-  'givenTools': <Object?>[],
-};
-
-/// `loop-1`/`suit-1` are the only loop user and suit [harness] resolves to
-/// a real uid (see `uidOf` below, which the logbook's own ownership check
-/// compares against this process's real peer uid) — so, to open a second
-/// trajectory at all, [_close] must free the first one's before
-/// [_admitAndAssign] reuses them: the logbook refuses the same loop user
-/// or suit while another open trajectory already holds either.
+/// The one loop user and suit [harness] resolves to a real uid (see
+/// `uidOf` below, which the logbook's own ownership check compares against
+/// this process's real peer uid), so, to open a second trajectory at all,
+/// [_close] must free the first one's before [_admitAndAssign] reuses them:
+/// the logbook refuses the same loop user or suit while another open
+/// trajectory already holds either.
 Future<(TrajectoryId, ObjectId, MissionId)> _admitAndAssign(
   LogbookWriter writer,
   String seed,
 ) async {
   // The operator writes a rules-version entry before the docking station
-  // ever admits anything (is_docking_station_api 0.15.0's own doc on
-  // readForTrajectoryFollowers): a TrajectoryStarts read before any
-  // rules-version entry is unreadable. Harmless to write again per seed.
-  await writer.write(
-    Kind.parse('rules-version')!,
-    Uint8List.fromList(utf8.encode(jsonEncode(_rulesVersionJson))),
-  );
+  // ever admits anything: a TrajectoryStarts read before any rules-version
+  // entry is unreadable. Harmless to write again per seed.
+  final rules = rulesVersionEntry();
+  await writer.write(DockingStationEntryKind.rulesVersion, rules.body);
 
-  const admittedKind = 'event-admitted-to-mission';
-  final admittedBody = Uint8List.fromList(
-    utf8.encode(
-      jsonEncode({
-        'decisionFormat': 2,
-        'event': ObjectId.of(utf8.encode('fake event $seed')).hex,
-        'by': 'rules',
-        'translatedEvent': {
-          'case': 'message-said',
-          'addressInExternalSystem': 'fake:address-$seed',
-        },
-        'startsMission': true,
-        'startsTrajectory': true,
-        'trajectoryMakeup': _makeupJson,
-        'startsTurn': true,
-      }),
-    ),
+  final (
+    entry: admitted,
+    :trajectory,
+    :mission,
+    event: _,
+  ) = admittedStartingTrajectory(
+    delivery: 'fake delivery $seed',
+    address: 'teams:19:x;messageid=$seed',
   );
-  final admittedObject = Uint8List.fromList([
-    ...utf8.encode('$admittedKind\n-\n'),
-    ...admittedBody,
-  ]);
-  final trajectoryId = fakeTrajectoryId(admittedObject);
-  final mission = fakeMissionId(admittedObject);
-  await writer.write(Kind.parse(admittedKind)!, admittedBody);
-
-  final assignedHash = _written(
+  _written(
     await writer.write(
-      Kind.parse('users-assigned-to-trajectory')!,
-      Uint8List.fromList(
-        utf8.encode(
-          jsonEncode({
-            'trajectory': trajectoryId.hex,
-            'mission': mission.hex,
-            'loopUser': 'loop-1',
-            'suit': 'suit-1',
-          }),
-        ),
-      ),
+      DockingStationEntryKind.eventAdmittedToMission,
+      admitted.body,
     ),
   );
-  return (trajectoryId, assignedHash, mission);
+
+  final assigned = assignedEntry(trajectory, mission);
+  final assignedHash = _written(
+    await writer.write(UsersAssignedToTrajectory.kind, assigned.body),
+  );
+  return (trajectory, assignedHash, mission);
 }
 
 Future<(EntryId, TrajectoryId, MissionId)> _propose(
@@ -125,60 +98,38 @@ Future<(EntryId, TrajectoryId, MissionId)> _propose(
     writer,
     seed,
   );
-  final proposedBody = Uint8List.fromList(
-    // [step, intent, action]: a place for an action the loop proposed.
-    utf8.encode(
-      jsonEncode({
-        'program': 'start',
-        'executable': 'dart',
-        'place': [0, 0, 0],
-        'input': {
-          'args': [seed],
-        },
-      }),
-    ),
+  final proposal = proposalEntry(
+    assignedHash,
+    trajectoryId,
+    action: RunAction(ProgramName.parse('dart')!, Args.parse([seed])!),
   );
   // A proposal the logbook refused would never be answered, which reads
   // the same as a drained service not answering it.
   final kept = await writer.write(
-    Kind.parse(ActionProposedByAgentLoop.kind)!,
-    proposedBody,
+    ActionProposedByAgentLoop.kind,
+    proposal.body,
     previous: assignedHash,
   );
   if (kept is! Written) fail('the proposal was not kept: $kept');
-  final proposed = fakeEntryId(
-    Uint8List.fromList([
-      ...utf8.encode(
-        '${ActionProposedByAgentLoop.kind}\n${assignedHash.hex}\n',
-      ),
-      ...proposedBody,
-    ]),
-  );
-  return (proposed, trajectoryId, mission);
+  return (proposal.entryId, trajectoryId, mission);
 }
 
-/// Frees `loop-1`/`suit-1` for [_admitAndAssign] to reuse on a second
+/// Frees the loop user and suit for [_admitAndAssign] to reuse on a second
 /// trajectory.
 Future<void> _close(
   LogbookWriter writer,
   TrajectoryId trajectoryId,
   MissionId mission,
 ) async {
-  await writer.write(
-    Kind.trajectoryClosed,
-    Uint8List.fromList(
-      utf8.encode(
-        jsonEncode({
-          'decisionFormat': 2,
-          'by': 'person',
-          'trajectory': trajectoryId.hex,
-          'mission': mission.hex,
-          'operator': 'nick',
-          'reason': 'test',
-        }),
-      ),
+  final (kind, body) = encodeDecision(
+    TrajectoryClosedByOperator(
+      trajectory: trajectoryId,
+      mission: mission,
+      operator: OperatorName.parse('nick')!,
+      reason: 'test',
     ),
   );
+  _written(await writer.write(kind, body));
 }
 
 Future<({EntryId proposed, Object? result})?> _awaitAnswer(
@@ -191,10 +142,9 @@ Future<({EntryId proposed, Object? result})?> _awaitAnswer(
     await Future<void>.delayed(const Duration(milliseconds: 20));
     for (final bytes in _entries(harness.journalDir)) {
       final text = utf8.decode(bytes, allowMalformed: true);
-      if (!text.startsWith('$outcomeOfProposedActionKind\n')) continue;
-      final body = text.substring(
-        text.indexOf('\n', outcomeOfProposedActionKind.length + 1) + 1,
-      );
+      final kind = Kind.outcomeOfProposedAction.name;
+      if (!text.startsWith('$kind\n')) continue;
+      final body = text.substring(text.indexOf('\n', kind.length + 1) + 1);
       final decoded = readOutcomeOfProposedAction(body);
       if (decoded != null && decoded.proposed.hex == proposedId.hex) {
         return decoded;
@@ -213,11 +163,11 @@ final class _OutcomesFail implements SendsToTheLogbook {
 
   @override
   Future<ObjectId> send(
-    String kind,
+    SenderWritableKind kind,
     Uint8List body, {
     ObjectId? previous,
   }) async {
-    if (kind == outcomeOfProposedActionKind) {
+    if (kind == Kind.outcomeOfProposedAction) {
       throw const LogbookFailed('socket unreachable');
     }
     return _logbook.send(kind, body, previous: previous);
@@ -241,16 +191,15 @@ void main() {
         'event-admitted-to-mission',
         'users-assigned-to-trajectory',
         'action-proposed-by-agent-loop',
-        'airlock-decision-on-action',
-        'airlock-decision-on-web-request',
+        'flight-director-decision-on-action',
         'outcome-of-proposed-action',
         'skipped-malformed-entry',
         'trajectory-closed',
       ],
       withReadSocket: true,
       uidOf: (user) => switch (user) {
-        'loop-1' => UserId.parse(realUid),
-        'suit-1' => UserId.parse(realUid + 1),
+        final u when u == loopUserNumbered(1).name => UserId.parse(realUid),
+        final u when u == suitNumbered(1).name => UserId.parse(realUid + 1),
         _ => null,
       },
     );
@@ -279,14 +228,15 @@ void main() {
       writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
       writeOutcomeExtending: airlock.writeOutcomeExtending,
       say: (_) {},
+      agency: testAgency,
       modelDriverOf: (_) => null,
       onRead: (_, _) => _refused,
       onWrite: (_, _) => _refused,
-      onStart: (_, _) => _refused,
+      onRun: (_, _, _) => _refused,
       onWebRequests: (_, _) => _refused,
       onFetch: (_, _) => _refused,
-      onModelCall: (_, _) => _refused,
-      onReply: (_, _) => _refused,
+      onModelCall: (_, _, _) => _refused,
+      onPost: (_, _) => _refused,
       drainOn: drain.stream,
     );
 
@@ -351,14 +301,15 @@ void main() {
       writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
       writeOutcomeExtending: airlock.writeOutcomeExtending,
       say: (_) {},
+      agency: testAgency,
       modelDriverOf: (_) => null,
       onRead: (_, _) => _refused,
       onWrite: (_, _) => _refused,
-      onStart: (_, _) => _refused,
+      onRun: (_, _, _) => _refused,
       onWebRequests: (_, _) => _refused,
       onFetch: (_, _) => _refused,
-      onModelCall: (_, _) => _refused,
-      onReply: (_, _) => _refused,
+      onModelCall: (_, _, _) => _refused,
+      onPost: (_, _) => _refused,
       drainOn: stop.future.asStream(),
     );
 
@@ -400,14 +351,15 @@ void main() {
       writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
       writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
       say: (_) {},
+      agency: testAgency,
       modelDriverOf: (_) => null,
       onRead: (_, _) => _refused,
       onWrite: (_, _) => _refused,
-      onStart: (_, _) => _refused,
+      onRun: (_, _, _) => _refused,
       onWebRequests: (_, _) => _refused,
       onFetch: (_, _) => _refused,
-      onModelCall: (_, _) => _refused,
-      onReply: (_, _) => _refused,
+      onModelCall: (_, _, _) => _refused,
+      onPost: (_, _) => _refused,
       drainOn: neverDrains.stream,
     );
 

@@ -3,33 +3,53 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:checked_json/checked_json.dart' show JsonObject;
-import 'package:is_flight_director_service/is_flight_director_service.dart';
+import 'package:is_action_vocabulary/is_action_vocabulary.dart'
+    show
+        Action,
+        FetchAction,
+        MakeWebRequestsAction,
+        PostAction,
+        ReadAction,
+        RunAction,
+        WriteAction;
+import 'package:is_agent_loop_entries/is_agent_loop_entries.dart'
+    show
+        ActionProposedByAgentLoop,
+        ProposalOfAction,
+        ProposedForAnIntent,
+        ProposedForTheModelCall;
 import 'package:is_content_id/is_content_id.dart' show ObjectId;
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart';
+import 'package:is_deck_chief_entries/is_deck_chief_entries.dart'
+    show UsersAssignedToTrajectory;
+import 'package:is_docking_station_entries/is_docking_station_entries.dart'
+    show DockingStationEntryKind;
+import 'package:is_flight_director_service/is_flight_director_service.dart';
 import 'package:is_logbook_client/is_logbook_client.dart'
     show AlreadyRecorded, LogbookWriter, WriteRefused, WriteResult, Written;
-import 'package:is_logbook_format/is_logbook_format.dart' show Kind;
-import 'package:is_shapes/is_shapes.dart'
-    show DecidedBy, RuleName, TrajectoryId;
+import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
+    show Kind, UserId;
+import 'package:is_node_vocabulary/is_node_vocabulary.dart'
+    show DecidedBy, EntryId, RuleName, TrajectoryId;
 import 'package:is_sign_in_vocabulary/is_sign_in_vocabulary.dart' show SignIn;
-import 'package:is_unix_socket_user_check/is_unix_socket_user_check.dart'
-    show UserId;
+import 'package:is_teams_posting/is_teams_posting.dart'
+    show teamsPostReadingRule;
 import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
     show AddressPrefix, Origin, PathPrefix, WebPath;
 import 'package:test/test.dart';
 
-import 'fake_ids.dart';
+import 'fixtures.dart';
 import 'logbook_service_harness.dart';
 
-/// What a test's rulings name as having allowed a reach, standing in for a
-/// real rules-table row: these tests are about what a trajectory does with
-/// a decision, not about which row grants what.
+/// What a test's rulings name as having allowed an action, standing in for
+/// a real rules-table row: these tests are about what a trajectory does
+/// with a decision, not about which row grants what.
 final _fakeRow = AllowedByRow(
   RuleName.parse('fake-row')!,
-  rules: fakeEntryId(Uint8List.fromList([0])),
+  rules: EntryId.parse(ObjectId.of(Uint8List.fromList([0])).hex)!,
 );
 
-final _suit = Suit.parse('suit-1')!;
+final _suit = suitNumbered(1);
 
 final _realUid = int.parse(
   Process.runSync('id', ['-u']).stdout.toString().trim(),
@@ -48,57 +68,27 @@ final class _OnLogbook {
   _OnLogbook._(this._writer, this.trajectory, this._tip);
 
   /// Writes the rules version, the admission and the users' assignment
-  /// that start one trajectory, as the operator, docking station and
-  /// trajectory_runner would.
+  /// that start one trajectory, as the operator, docking station and deck
+  /// chief would.
   static Future<_OnLogbook> open(LogbookWriter writer) async {
-    Uint8List json(Object? value) =>
-        Uint8List.fromList(utf8.encode(jsonEncode(value)));
-    await writer.write(
-      Kind.parse('rules-version')!,
-      json({
-        'format': 'v1',
-        'startingModel': {
-          'signIn': 'nick-claude-team',
-          'model': 'claude-opus-5-5',
-        },
-        'people': <String, Object?>{},
-        'rules': <Object?>[],
-      }),
+    _written(
+      await writer.write(
+        DockingStationEntryKind.rulesVersion,
+        rulesVersionEntry().body,
+      ),
     );
-    const admittedKind = 'event-admitted-to-mission';
-    final admittedBody = json({
-      'decisionFormat': 2,
-      'event': ObjectId.of(utf8.encode('fake event')).hex,
-      'by': 'rules',
-      'translatedEvent': {
-        'case': 'message-said',
-        'addressInExternalSystem': 'fake:address',
-      },
-      'startsMission': true,
-      'startsTrajectory': true,
-      'trajectoryMakeup': {
-        'programsNetwork': 'noNetworkOfTheirOwn',
-        'programsItMayRun': <String>['dart'],
-        'programsItNeeds': <String>[],
-        'givenTools': <Object?>[],
-      },
-      'startsTurn': true,
-    });
-    final admittedObject = Uint8List.fromList([
-      ...utf8.encode('$admittedKind\n-\n'),
-      ...admittedBody,
-    ]);
-    await writer.write(Kind.parse(admittedKind)!, admittedBody);
-    final trajectory = fakeTrajectoryId(admittedObject);
+    final (entry: admitted, :trajectory, :mission, event: _) =
+        admittedStartingTrajectory();
+    _written(
+      await writer.write(
+        DockingStationEntryKind.eventAdmittedToMission,
+        admitted.body,
+      ),
+    );
     final assigned = _written(
       await writer.write(
-        Kind.parse('users-assigned-to-trajectory')!,
-        json({
-          'trajectory': trajectory.hex,
-          'mission': fakeMissionId(admittedObject).hex,
-          'loopUser': 'loop-1',
-          'suit': 'suit-1',
-        }),
+        UsersAssignedToTrajectory.kind,
+        assignedEntry(trajectory, mission, suit: _suit).body,
       ),
     );
     return _OnLogbook._(writer, trajectory, assigned);
@@ -114,7 +104,7 @@ final class _OnLogbook {
     final header = '${ActionProposedByAgentLoop.kind}\n${_tip.hex}\n';
     _tip = _written(
       await _writer.write(
-        Kind.parse(ActionProposedByAgentLoop.kind)!,
+        ActionProposedByAgentLoop.kind,
         Uint8List.fromList(utf8.encode(body)),
         previous: _tip,
       ),
@@ -125,44 +115,46 @@ final class _OnLogbook {
 
 final _signIn = SignIn.parse('cam-teams')!;
 
-/// The ruling for each kind of reach a test proposes: every one a grant
+final _programsIn = ProgramsFolder.parse('/opt/programs')!;
+
+/// The ruling for each kind of action a test proposes: every one a grant
 /// unless the test says otherwise, so a test names only the ruling it is
 /// about.
 final class _Rulings {
   const _Rulings({
     this.onRead = _grantRead,
     this.onWrite = _grantWrite,
-    this.onStart = _grantStart,
+    this.onRun = _grantRun,
     this.onWebRequests = _grantWebRequests,
     this.onFetch = _grantFetch,
-    this.onReply = _grantReply,
+    this.onPost = _grantPost,
   });
 
-  /// Every reach refused, by the rules, because [why].
+  /// Every action refused, by the rules, because [why].
   factory _Rulings.refusing(String why) {
     final refuse = Refuse(RefusedByRules(why));
     return _Rulings(
       onRead: (_) => refuse,
       onWrite: (_) => refuse,
-      onStart: (_) => refuse,
+      onRun: (_) => refuse,
       onWebRequests: (_) => refuse,
       onFetch: (_) => refuse,
-      onReply: (_) => refuse,
+      onPost: (_) => refuse,
     );
   }
 
-  final ReadRuling Function(Reads reach) onRead;
-  final WriteRuling Function(Writes reach) onWrite;
-  final StartRuling Function(Starts reach) onStart;
-  final WebRequestsRuling Function(MakesWebRequests reach) onWebRequests;
-  final FetchRuling Function(FetchesFromWeb reach) onFetch;
-  final ReplyRuling Function(RepliesToOwnConversation reach) onReply;
+  final ReadRuling Function(RelativePath path) onRead;
+  final WriteRuling Function(WriteAction action) onWrite;
+  final RunRuling Function(RunAction action) onRun;
+  final WebRequestsRuling Function(MakeWebRequestsAction action) onWebRequests;
+  final FetchRuling Function(FetchAction action) onFetch;
+  final PostRuling Function(PostAction action) onPost;
 
-  static ReadRuling _grantRead(Reads _) => const GrantRead(by: null);
-  static WriteRuling _grantWrite(Writes _) => const GrantWrite(by: null);
-  static StartRuling _grantStart(Starts _) =>
-      const GrantStart(by: AllowedByPerson());
-  static WebRequestsRuling _grantWebRequests(MakesWebRequests _) =>
+  static ReadRuling _grantRead(RelativePath _) => const GrantRead(by: null);
+  static WriteRuling _grantWrite(WriteAction _) => const GrantWrite(by: null);
+  static RunRuling _grantRun(RunAction _) =>
+      GrantRun(by: const AllowedByPerson(), programsIn: _programsIn);
+  static WebRequestsRuling _grantWebRequests(MakeWebRequestsAction _) =>
       GrantWebRequests(
         ruleFor: (_) => (
           rule: const FollowsNoRedirect(),
@@ -170,39 +162,44 @@ final class _Rulings {
           by: _fakeRow,
         ),
       );
-  static FetchRuling _grantFetch(FetchesFromWeb _) => GrantFetch(
+  static FetchRuling _grantFetch(FetchAction _) => GrantFetch(
     rule: const FollowsNoRedirect(),
     keeps: const KeepsWholeBody(),
     by: _fakeRow,
   );
-  static ReplyRuling _grantReply(RepliesToOwnConversation _) =>
-      GrantReply(signIn: _signIn, by: _fakeRow);
+  static PostRuling _grantPost(PostAction _) =>
+      GrantPost(signIn: _signIn, by: _fakeRow);
 }
 
 /// [body], a proposal's JSON, written on [on]'s trajectory, then read and
-/// decided under [rulings] with [reply] as the trajectory's reply
-/// endpoint: the one way a decision is made.
-Future<AirlockDecisionOnAction> _decide(
+/// decided under [rulings] with [post] as the trajectory's post endpoint:
+/// the one way a decision is made.
+Future<FlightDirectorDecisionOnAction> _decide(
   _OnLogbook on,
   String body, {
   _Rulings rulings = const _Rulings(),
-  ReplyEndpointWithWriter? reply,
+  PostEndpointWithWriter? post,
 }) async {
   final storedRequest = await on.propose(body);
-  final record = (id: on.trajectory, suit: _suit, reply: reply);
+  final TrajectoryOnRecord record = (
+    id: on.trajectory,
+    suit: _suit,
+    post: post,
+  );
   return switch (ProposalToDecide.read(storedRequest, record)) {
     final ProposalToDecide proposal => proposal.decided(
+      agency: testAgency,
       validUntil: DateTime.now().toUtc().add(const Duration(minutes: 5)),
       blocked: const <BlockingEntry>{},
       modelDriverOf: (_) => null,
       onRead: rulings.onRead,
       onWrite: rulings.onWrite,
-      onStart: rulings.onStart,
+      onRun: rulings.onRun,
       onWebRequests: rulings.onWebRequests,
       onFetch: rulings.onFetch,
       onModelCall: (_) =>
           const Refuse(RefusedByRules('no model call in these tests')),
-      onReply: rulings.onReply,
+      onPost: rulings.onPost,
     ),
     NotAProposalToDecide(:final why) => throw StateError(
       'test built an unreadable proposal: $why',
@@ -210,25 +207,21 @@ Future<AirlockDecisionOnAction> _decide(
   };
 }
 
-Outcome<ServerAssignedMessageId> _postedId(WebResponse response) =>
-    switch (response) {
-      SuccessfulResponse(created: final id?) => Ran(
-        ServerAssignedMessageId.parse(id.value)!,
-      ),
-      _ => const NothingRan('no id in the response'),
-    };
+/// [action] proposed at [place], as the loop writes it.
+String _proposal(Action<Object> action, {required int place}) =>
+    action.proposal(at: ProposedForAnIntent.at(0, 0, place));
 
-/// A [WritesReplyRequests] that draws exactly one POST to [to]'s
-/// address for [content]'s text, and reads the id a fake response names.
-final class _FakeWebAddressReplies
-    implements WritesReplyRequests<RepliesUnderWebAddress> {
-  const _FakeWebAddressReplies();
+/// A [WritesPostRequests] that draws exactly one POST to [to]'s
+/// address for [content]'s text.
+final class _FakeWebAddressPosts
+    implements WritesPostRequests<PostsUnderWebAddress> {
+  const _FakeWebAddressPosts();
 
   @override
   List<ProposedRequest> draw(
-    RepliesUnderWebAddress to,
+    PostsUnderWebAddress to,
     TrajectoryId trajectory,
-    ReplyContent content,
+    PostContent content,
   ) => [
     ProposedRequest.change(
       to.prefix.origin,
@@ -239,28 +232,26 @@ final class _FakeWebAddressReplies
   ];
 
   @override
-  Outcome<ServerAssignedMessageId> posted(WebResponse response) =>
-      _postedId(response);
+  CreationReadingRule get readingRule => teamsPostReadingRule;
 }
 
-/// A [WritesPinnedBodyReplyRequests] for [addresses] that draws [content]'s
+/// A [WritesPinnedBodyPostRequests] for [addresses] that draws [content]'s
 /// text as one message.
-final class _FakePinnedBodyReplies implements WritesPinnedBodyReplyRequests {
-  const _FakePinnedBodyReplies(this.addresses);
+final class _FakePinnedBodyPosts implements WritesPinnedBodyPostRequests {
+  const _FakePinnedBodyPosts(this.addresses);
 
   @override
   final Set<({Origin origin, WebPath path})> addresses;
 
   @override
-  List<ReplyText> draw(
-    RepliesWithPinnedBodyFields to,
+  List<PostText> draw(
+    PostsWithPinnedBodyFields to,
     TrajectoryId trajectory,
-    ReplyContent content,
+    PostContent content,
   ) => [content.text];
 
   @override
-  Outcome<ServerAssignedMessageId> posted(WebResponse response) =>
-      _postedId(response);
+  CreationReadingRule get readingRule => teamsPostReadingRule;
 }
 
 final _slackPostMessage = (
@@ -269,8 +260,8 @@ final _slackPostMessage = (
 );
 
 /// A Slack-shaped endpoint pinned to [channel], text in `text`.
-RepliesWithPinnedBodyFields _slackChannel(String channel) =>
-    RepliesWithPinnedBodyFields.at(
+PostsWithPinnedBodyFields _slackChannel(String channel) =>
+    PostsWithPinnedBodyFields.at(
       origin: _slackPostMessage.origin,
       path: _slackPostMessage.path,
       pinned: PinnedBodyFields.pinning({
@@ -311,16 +302,16 @@ String _bodyText(String entry) =>
     entry.substring(entry.indexOf('\n', entry.indexOf('\n') + 1) + 1);
 
 /// Every decision entry the harness's logbook holds, read back as the
-/// airlock reads its own history. A refusal of an undecided entry fails
+/// flight director reads its own history. A refusal of an undecided entry fails
 /// the test, since none of these tests writes one.
-List<AirlockDecisionOnAction> _decisions(Directory journalDir) => [
+List<FlightDirectorDecisionOnAction> _decisions(Directory journalDir) => [
   for (final entry in _entries(journalDir))
     if (utf8
         .decode(entry, allowMalformed: true)
-        .startsWith('${AirlockDecisionOnAction.kind}\n'))
-      switch (AirlockDecisionEntry.readFromHistory(_bodyOf(entry))) {
-        final AirlockDecisionOnAction decision => decision,
-        final AirlockRefusalOfUndecidedEntry refusal => throw StateError(
+        .startsWith('${FlightDirectorDecisionOnAction.kind}\n'))
+      switch (FlightDirectorDecisionEntry.readFromHistory(_bodyOf(entry))) {
+        final FlightDirectorDecisionOnAction decision => decision,
+        final FlightDirectorRefusalOfUndecidedEntry refusal => throw StateError(
           'expected a decision, found ${refusal.describe()}',
         ),
       },
@@ -333,18 +324,18 @@ void main() {
   setUp(() async {
     harness = await LogbookServiceHarness.start(
       [
-        'rules-version',
-        'event-admitted-to-mission',
-        'users-assigned-to-trajectory',
-        ActionProposedByAgentLoop.kind,
-        AirlockDecisionOnAction.kind,
-        outcomeOfProposedActionKind,
+        DockingStationEntryKind.rulesVersion.name,
+        DockingStationEntryKind.eventAdmittedToMission.name,
+        UsersAssignedToTrajectory.kind.name,
+        ActionProposedByAgentLoop.kind.name,
+        FlightDirectorDecisionOnAction.kind.name,
+        Kind.outcomeOfProposedAction.name,
       ],
       // The logbook checks the assigned users are real: this process's own
       // uid stands in for the loop user, so it may write on the trajectory.
       uidOf: (user) => switch (user) {
-        'loop-1' => UserId.parse(_realUid),
-        'suit-1' => UserId.parse(_realUid + 1),
+        final u when u == loopUserNumbered(1).name => UserId.parse(_realUid),
+        final u when u == _suit.name => UserId.parse(_realUid + 1),
         _ => null,
       },
     );
@@ -368,21 +359,15 @@ void main() {
 
   for (final (program, proposal) in [
     (
-      'a program start',
-      {
-        'program': 'start',
-        'executable': 'dart',
-        'place': [0, 0, 1],
-        'input': {'args': <String>[]},
-      },
+      'a program run',
+      _proposal(
+        RunAction(ProgramName.parse('dart')!, Args.parse([])!),
+        place: 1,
+      ),
     ),
     (
       'a file read',
-      {
-        'program': 'read',
-        'place': [0, 0, 1],
-        'input': 'a.txt',
-      },
+      _proposal(ReadAction(RelativePath.parse('a.txt')!), place: 1),
     ),
   ]) {
     test('an allowed $program writes its decision and nothing after it: the '
@@ -392,28 +377,24 @@ void main() {
       trajectory.results.listen(results.add);
       final before = _entries(harness.journalDir).length;
 
-      final decided = await _decide(on, jsonEncode(proposal));
+      final decided = await _decide(on, proposal);
       expect(await trajectory.consider(decided), isA<DecisionKept>());
 
       expect(kindsAfter(before), [
-        ActionProposedByAgentLoop.kind,
-        AirlockDecisionOnAction.kind,
+        ActionProposedByAgentLoop.kind.name,
+        FlightDirectorDecisionOnAction.kind.name,
       ]);
       expect(decided.decision, isA<Allow<Object>>());
       expect(results, isEmpty);
     });
   }
 
-  test('a denied Reads writes an outcome-of-proposed-action entry, so the loop '
+  test('a denied read writes an outcome-of-proposed-action entry, so the loop '
       'waiting on it is answered', () async {
     final trajectory = path(airlock());
     final decided = await _decide(
       on,
-      jsonEncode({
-        'program': 'read',
-        'place': [0, 0, 4],
-        'input': 'a.txt',
-      }),
+      _proposal(ReadAction(RelativePath.parse('a.txt')!), place: 4),
       rulings: _Rulings.refusing('no file driver on this machine'),
     );
     await trajectory.consider(decided);
@@ -433,22 +414,21 @@ void main() {
           .having((d) => d.by, 'by', DecidedBy.rules),
     );
     final resultLine = named.single;
-    expect(resultLine, startsWith('$outcomeOfProposedActionKind\n'));
+    expect(resultLine, startsWith('${Kind.outcomeOfProposedAction}\n'));
     final body = JsonObject.decode(
       resultLine.substring(resultLine.indexOf('{')),
     );
     expect(body.object('result').string('kind'), 'nothingRan');
   });
 
-  test('a decision entry for a FetchesFromWeb reach names its origin and '
-      'sign-in, allowed or denied, each on a chain of its own', () async {
+  test('a decision entry for a fetch names its origin and sign-in, allowed '
+      'or denied, each on a chain of its own', () async {
     final origin = Origin.parse('https://smba.trafficmanager.net')!;
     final trajectory = path(airlock());
 
-    String fetch(int place, SignIn? signIn) => Program.fetch.proposal(
-      WebFetch(origin, keep: BodyToKeep.none, signIn: signIn),
-      at: ProposedForTheModelCall.at(place),
-    );
+    String fetch(int place, SignIn? signIn) =>
+        FetchAction(WebFetch(origin, keep: BodyToKeep.none, signIn: signIn))
+            .proposal(at: ProposedForTheModelCall.at(place));
 
     await trajectory.consider(await _decide(on, fetch(1, _signIn)));
     await trajectory.consider(
@@ -470,18 +450,18 @@ void main() {
     expect(
       decisions[1].decision,
       isA<Deny>().having(
-        (d) => d.reach,
-        'reach',
-        isA<FetchesFromWeb>()
-            .having((f) => f.origin, 'origin', origin)
-            .having((f) => f.signIn, 'signIn', isNull),
+        (d) => d.action,
+        'action',
+        isA<FetchAction>()
+            .having((f) => f.fetch.origin, 'origin', origin)
+            .having((f) => f.fetch.signIn, 'signIn', isNull),
       ),
     );
     // Each decision is its own chain: a decision never continues another
     // entry's chain. Its result does continue it.
     final decisionLines = _entries(harness.journalDir)
         .map(utf8.decode)
-        .where((l) => l.startsWith('${AirlockDecisionOnAction.kind}\n'));
+        .where((l) => l.startsWith('${FlightDirectorDecisionOnAction.kind}\n'));
     expect(decisionLines, everyElement(contains('\n-\n')));
   });
 
@@ -490,12 +470,10 @@ void main() {
     final trajectory = path(airlock());
     final decided = await _decide(
       on,
-      jsonEncode({
-        'program': 'start',
-        'executable': 'dart',
-        'place': [0, 0, 1],
-        'input': {'args': <String>[]},
-      }),
+      _proposal(
+        RunAction(ProgramName.parse('dart')!, Args.parse([])!),
+        place: 1,
+      ),
       rulings: _Rulings.refusing('not this program'),
     );
     await trajectory.consider(decided);
@@ -504,16 +482,20 @@ void main() {
     final resultLine = lines.firstWhere(
       (l) => l.contains('"proposed":"${decided.proposed.hex}"'),
     );
-    expect(resultLine, startsWith('$outcomeOfProposedActionKind\n'));
-    expect(resultLine, isNot(contains('starts')));
+    expect(resultLine, startsWith('${Kind.outcomeOfProposedAction}\n'));
+    expect(resultLine, isNot(contains('runs')));
   });
 
   test('writeRefusal answers an entry this package never decided with a deny '
       'on it, then NothingRan extending that deny', () async {
     final stored = await on.propose(
-      jsonEncode({'program': 'read', 'place': 'not a place', 'input': 'x'}),
+      jsonEncode({'action': 'read', 'place': 'not a place', 'input': 'x'}),
     );
-    final record = (id: on.trajectory, suit: _suit, reply: null);
+    final TrajectoryOnRecord record = (
+      id: on.trajectory,
+      suit: _suit,
+      post: null,
+    );
     final refusal = switch (ProposalToDecide.read(stored, record)) {
       final NotAProposalToDecide notAProposal => notAProposal.refused(),
       ProposalToDecide() => throw StateError('the test proposal read'),
@@ -525,46 +507,50 @@ void main() {
     final denial = entries.singleWhere(
       (e) => utf8
           .decode(e, allowMalformed: true)
-          .startsWith('${AirlockDecisionOnAction.kind}\n'),
+          .startsWith('${FlightDirectorDecisionOnAction.kind}\n'),
     );
-    expect(AirlockDecisionEntry.readFromHistory(_bodyOf(denial)), refusal);
+    expect(
+      FlightDirectorDecisionEntry.readFromHistory(_bodyOf(denial)),
+      refusal,
+    );
     final outcome = utf8.decode(
       entries.singleWhere(
         (e) => utf8
             .decode(e, allowMalformed: true)
-            .startsWith('$outcomeOfProposedActionKind\n'),
+            .startsWith('${Kind.outcomeOfProposedAction}\n'),
       ),
     );
     expect(
       outcome,
-      startsWith('$outcomeOfProposedActionKind\n${ObjectId.of(denial).hex}\n'),
+      startsWith(
+        '${Kind.outcomeOfProposedAction}\n${ObjectId.of(denial).hex}\n',
+      ),
     );
     final read = readOutcomeOfProposedAction(_bodyText(outcome));
     expect(read!.proposed, refusal.entry);
-    expect(Program.read.outcomeFromJson(read.result), isA<NothingRan>());
+    expect(
+      ReadAction(RelativePath.parse('x')!).outcomeFromJson(read.result),
+      isA<NothingRan>(),
+    );
   });
 
-  /// The requests the one allowed reply in the logbook grants the web
+  /// The requests the one allowed post in the logbook grants the web
   /// driver, as its decision entry holds them.
-  List<GrantedRequest> grantedReplyRequests() =>
+  List<GrantedRequest> grantedPostRequests() =>
       switch (_decisions(harness.journalDir).single.decision) {
-        AllowedReply(granted: GrantedReplyUnderWebAddress(:final requests)) ||
-        AllowedReply(
-          granted: GrantedReplyWithPinnedBody(:final requests),
-        ) => requests,
-        final other => fail('not an allowed reply with requests: $other'),
+        AllowedPost(:final granted) => granted.requests,
+        final other => fail('not an allowed post: $other'),
       };
 
-  String replyHi() => Program.replyToOwnConversation.proposal(
-    ReplyContent(text: ReplyText.parse('hi')!),
-    at: ProposedForTheModelCall.at(1),
-  );
+  String postHi() =>
+      PostAction(PostContent(text: PostText.parse('hi')!))
+          .proposal(at: ProposedForTheModelCall.at(1));
 
   test(
-    "an allowed reply to an endpoint under a web address grants the web "
+    "an allowed post to an endpoint under a web address grants the web "
     "driver the trajectory writer's request, as the granted sign-in",
     () async {
-      final endpoint = RepliesUnderWebAddress(
+      final endpoint = PostsUnderWebAddress(
         AddressPrefix.of(
           Origin.parse('https://smba.trafficmanager.net')!,
           PathPrefix.parse('/v3/conversations/c/activities/')!,
@@ -572,35 +558,32 @@ void main() {
       );
       final decided = await _decide(
         on,
-        replyHi(),
-        reply: UnderWebAddressWithWriter(
-          endpoint,
-          const _FakeWebAddressReplies(),
-        ),
+        postHi(),
+        post: UnderWebAddressWithWriter(endpoint, const _FakeWebAddressPosts()),
       );
       await path(airlock()).consider(decided);
 
-      final request = grantedReplyRequests().single.proposed;
+      final request = grantedPostRequests().single.proposed;
       expect(request.signIn, _signIn);
       expect(request.origin, endpoint.prefix.origin);
       expect(request.body!.text, 'hi');
     },
   );
 
-  test('an allowed reply to a pinned-body endpoint grants exactly its pins '
+  test('an allowed post to a pinned-body endpoint grants exactly its pins '
       "and the writer's text, as the granted sign-in", () async {
     final endpoint = _slackChannel('C1234567');
     final decided = await _decide(
       on,
-      replyHi(),
-      reply: PinnedBodyWithWriter(
+      postHi(),
+      post: PinnedBodyWithWriter(
         endpoint,
-        _FakePinnedBodyReplies({_slackPostMessage}),
+        _FakePinnedBodyPosts({_slackPostMessage}),
       ),
     );
     await path(airlock()).consider(decided);
 
-    final request = grantedReplyRequests().single.proposed;
+    final request = grantedPostRequests().single.proposed;
     expect(request.signIn, _signIn);
     expect(jsonDecode(request.body!.text), {
       'channel': 'C1234567',
@@ -608,13 +591,13 @@ void main() {
     });
   });
 
-  test('PinnedBodyReplyWriters.of refuses two writers that claim one address, '
+  test('PinnedBodyPostWriters.of refuses two writers that claim one address, '
       'and accepts two that claim different paths on one origin', () {
-    // Two writers for one address: the airlock could not pick.
+    // Two writers for one address: the flight director could not pick.
     expect(
-      PinnedBodyReplyWriters.of([
-        _FakePinnedBodyReplies({_slackPostMessage}),
-        _FakePinnedBodyReplies({_slackPostMessage}),
+      PinnedBodyPostWriters.of([
+        _FakePinnedBodyPosts({_slackPostMessage}),
+        _FakePinnedBodyPosts({_slackPostMessage}),
       ]),
       isNull,
     );
@@ -622,17 +605,17 @@ void main() {
     // Meta's case: WhatsApp and Messenger share an origin, different
     // paths — distinct addresses, so both writers may coexist.
     final graph = Origin.parse('https://graph.facebook.com')!;
-    final whatsApp = _FakePinnedBodyReplies({
+    final whatsApp = _FakePinnedBodyPosts({
       (origin: graph, path: WebPath.parse('/v20.0/messages')!),
     });
-    final messenger = _FakePinnedBodyReplies({
+    final messenger = _FakePinnedBodyPosts({
       (origin: graph, path: WebPath.parse('/v20.0/me/messages')!),
     });
-    final writers = PinnedBodyReplyWriters.of([whatsApp, messenger]);
+    final writers = PinnedBodyPostWriters.of([whatsApp, messenger]);
     expect(writers, isNotNull);
 
-    RepliesWithPinnedBodyFields at(String path, String pin) =>
-        RepliesWithPinnedBodyFields.at(
+    PostsWithPinnedBodyFields at(String path, String pin) =>
+        PostsWithPinnedBodyFields.at(
           origin: graph,
           path: WebPath.parse(path)!,
           pinned: PinnedBodyFields.pinning({
