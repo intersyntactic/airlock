@@ -9,6 +9,8 @@ repository: https://github.com/intersyntactic/flight_director
 environment:
   sdk: ^3.14.0
 
+resolution: workspace
+
 dependencies:
   checked_json: ^0.7.6
   is_action_vocabulary: ^0.3.0

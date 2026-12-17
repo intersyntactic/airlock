@@ -1,6 +1,7 @@
 import 'package:checked_json/checked_json.dart';
-import 'package:is_airlock_api/is_airlock_api.dart' show ModelDriver;
-import 'package:is_logbook_format/is_logbook_format.dart' show DriverName;
+import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
+    show ModelDriver;
+import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart' show DriverName;
 import 'package:is_model_vocabulary/is_model_vocabulary.dart'
     show ModelSignInName;
 
@@ -11,10 +12,10 @@ import 'package:is_model_vocabulary/is_model_vocabulary.dart'
 /// that is not a sign-in name, a value that is not a string, or a user that
 /// is not a driver name or names a file, program or web driver.
 Map<ModelSignInName, ModelDriver> modelDriversNamedBySignIn(String users) {
-  final object = JsonObject.decode(users);
   return {
-    for (final key in object.keys)
-      _signInNamed(key): _modelDriverNamed(key, object.string(key)),
+    for (final (:key, :value, where: _)
+        in JsonObject.decode(users).decodedFields((v) => v.asString()))
+      _signInNamed(key): _modelDriverNamed(key, value),
   };
 }
 

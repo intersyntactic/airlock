@@ -5,7 +5,7 @@
 library;
 
 import 'package:is_content_id/is_content_id.dart' show ObjectId;
-import 'package:is_shapes/is_shapes.dart' show TrajectoryId;
+import 'package:is_node_vocabulary/is_node_vocabulary.dart' show TrajectoryId;
 
 /// Each logbook entry's trajectory, by id.
 final class EntryIndex {

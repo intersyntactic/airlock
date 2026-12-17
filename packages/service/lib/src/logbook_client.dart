@@ -13,9 +13,9 @@ import 'dart:typed_data';
 
 import 'package:is_content_id/is_content_id.dart' show ObjectId;
 import 'package:is_logbook_client/is_logbook_client.dart';
-import 'package:is_logbook_format/is_logbook_format.dart'
+import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
     show
-        Kind,
+        SenderWritableKind,
         RefusalWithoutDetail,
         RefusedDecidedAgain,
         RefusedDuplicate,
@@ -27,6 +27,7 @@ import 'package:is_logbook_format/is_logbook_format.dart'
         RefusedNoUser,
         RefusedNotOneUser,
         RefusedNotTip,
+        RefusedReadsNotOnTrajectory,
         RefusedTrajectoryClosed,
         RefusedUnknown,
         RefusedUsersAssignedAgain,
@@ -54,7 +55,8 @@ final class LogbookRefused implements Exception {
     RefusedUsersAssignedAgain() ||
     RefusedNoUser() ||
     RefusedNotOneUser() ||
-    RefusedInUse() => RefusalReach.theseBytes,
+    RefusedInUse() ||
+    RefusedReadsNotOnTrajectory() => RefusalReach.theseBytes,
     RefusedUnknown() ||
     RefusedKindForUser() ||
     RefusedKindForUnreadUser() ||
@@ -159,7 +161,11 @@ final class LogbookNotTip implements Exception {
 /// for, so a test can fake a transient failure without a real logbook.
 /// [LogbookClient] is the real one.
 abstract interface class SendsToTheLogbook {
-  Future<ObjectId> send(String kind, Uint8List body, {ObjectId? previous});
+  Future<ObjectId> send(
+    SenderWritableKind kind,
+    Uint8List body, {
+    ObjectId? previous,
+  });
 }
 
 final class LogbookClient implements SendsToTheLogbook {
@@ -182,12 +188,12 @@ final class LogbookClient implements SendsToTheLogbook {
   /// previous are already in, by this call or an earlier one.
   @override
   Future<ObjectId> send(
-    String kind,
+    SenderWritableKind kind,
     Uint8List body, {
     ObjectId? previous,
   }) async {
     final result = await LogbookWriter(socketPath)
-        .write(Kind.parse(kind)!, body, previous: previous);
+        .write(kind, body, previous: previous);
     return switch (result) {
       Written(:final entry) || AlreadyRecorded(:final entry) => entry,
       NotTip() => throw LogbookNotTip(previous),
