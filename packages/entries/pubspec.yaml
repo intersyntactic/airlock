@@ -1,0 +1,63 @@
+name: is_flight_director_entries
+description: >-
+  The logbook entries only the flight director writes: its decision on each
+  proposed action and its rulings on call settings, with the reader a driver
+  takes its allows through and the writer a driver's tests build them with.
+version: 0.1.0
+repository: https://github.com/intersyntactic/airlock
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  checked_json: ^0.7.5
+  is_action_vocabulary:
+    git:
+      url: https://github.com/intersyntactic/action_vocabulary.git
+      ref: 6b14e4ab1723dbb63aa32898a0928648167ad5c4
+  is_agent_loop_entries:
+    git:
+      url: https://github.com/intersyntactic/agent_loop.git
+      path: packages/entries
+      ref: 6fb839d8d09db183fb770b2da41a127d3f458a67
+  is_content_id: ^0.2.1
+  is_conversation_vocabulary:
+    git:
+      url: https://github.com/intersyntactic/conversation_vocabulary.git
+      ref: 4e6bc0467efe4744036ac4de0addde1ff5f4430e
+  is_driver_unit_take_loop: ^0.5.0
+  is_file_request_vocabulary:
+    git:
+      url: https://github.com/intersyntactic/file_request_vocabulary.git
+      ref: 0d7844ecc7bd2f1035801d5f674502d111a9fb22
+  is_flight_rules:
+    git:
+      url: https://github.com/intersyntactic/flight_rules.git
+      ref: 74ac525c199993a2bdc9d4607e0242d9ae7c2a74
+  is_logbook_vocabulary: ^0.10.0
+  is_model_vocabulary: ^0.8.0
+  is_node_vocabulary: ^0.1.0
+  is_outcome_vocabulary: ^0.5.0
+  is_pool_user_vocabulary: ^0.2.0
+  is_program_request_vocabulary: ^0.6.0
+  is_relative_path_vocabulary: ^0.2.1
+  is_sign_in_vocabulary: ^0.1.4
+  is_web_request_vocabulary: ^0.12.0
+
+dev_dependencies:
+  analyzer: ^14.7.0
+  is_web_address_vocabulary: ^0.4.0
+  lints: ^6.1.0
+  test: ^1.25.0
+
+# The git dependencies name the same commits with short and long refs, which
+# pub treats as different sources; these make them one.
+dependency_overrides:
+  is_file_request_vocabulary:
+    git:
+      url: https://github.com/intersyntactic/file_request_vocabulary.git
+      ref: 0d7844ecc7bd2f1035801d5f674502d111a9fb22
+  is_conversation_vocabulary:
+    git:
+      url: https://github.com/intersyntactic/conversation_vocabulary.git
+      ref: 4e6bc0467efe4744036ac4de0addde1ff5f4430e
