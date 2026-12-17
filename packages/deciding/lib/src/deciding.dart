@@ -170,7 +170,8 @@ final class ProposalToDecide implements ReadToDecide {
   FlightDirectorRefusalOfUndecidedEntry refusedAsDecidingFailed() =>
       FlightDirectorRefusalOfUndecidedEntry.decidingFailed(_stored);
 
-  /// The one way to make a decision entry. Exactly one callback runs: the
+  /// The one way to make a decision entry. Unless [agency] rules the
+  /// trajectory's suit out, exactly one callback runs: the
   /// one for this proposal's kind, handed this proposal's action, or for a
   /// read the path, since a text read and a bytes read of one path reveal
   /// the same file and one rule decides both. It returns
@@ -402,11 +403,6 @@ GrantToPostAsWebRequests? _drawPost(
   ThroughDriverEndpoint() => null,
 };
 
-/// What a module's post writer [draw]s, or null when it throws anything,
-/// so the proposal is recorded as denied instead of the exception leaving
-/// `decided` before any decision is recorded, to throw again on every
-/// restart. Errors are caught too: a writer's bug, such as a [RangeError]
-/// while cutting text to a service's limit, is the likeliest throw.
 /// The file and program drivers of [suit] for a flight director of
 /// [agency]; null for a numbered suit of another agency.
 ({FileDriver file, ProgramDriver program})? _suitDrivers(
@@ -424,6 +420,11 @@ GrantToPostAsWebRequests? _drawPost(
   ),
 };
 
+/// What a module's post writer [draw]s, or null when it throws anything,
+/// so the proposal is recorded as denied instead of the exception leaving
+/// `decided` before any decision is recorded, to throw again on every
+/// restart. Errors are caught too: a writer's bug, such as a [RangeError]
+/// while cutting text to a service's limit, is the likeliest throw.
 T? _drawnOrNull<T extends Object>(T Function() draw) {
   try {
     return draw();
