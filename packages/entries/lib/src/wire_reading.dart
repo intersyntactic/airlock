@@ -90,11 +90,14 @@ Allow<Object> _allowFromJson(Object? raw, AllowHead head, String field) {
           reliedOn: reliedOn,
         );
       case _AllowCase.run:
-        exactly(const {'program', 'args', 'by', 'reliedOn'});
+        exactly(const {'program', 'args', 'file', 'by', 'reliedOn'});
         return AllowedRun._(
           ProgramName.parse(json.string('program')) ??
               (throw FormatException('$at.program: not a program')),
           _namingField(_fromPlain(Args.fromJson))(json.raw('args'), '$at.args'),
+          file:
+              AbsoluteProgramPath.parse(json.string('file')) ??
+              (throw FormatException('$at.file: not an absolute program path')),
           by: switch (AllowedBy.fromJson(json.raw('by'), '$at.by')) {
             final AllowedRunBy by => by,
             AllowedByStartingModel() => throw FormatException(

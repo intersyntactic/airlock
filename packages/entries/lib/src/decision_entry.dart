@@ -431,14 +431,16 @@ Object? _decisionToJson(Decision decision) {
     AllowedWrite(:final file, by: final allowedBy) => {
       'write': {'file': file.toJson(), ...by(allowedBy), ...reliedOn()},
     },
-    AllowedRun(:final program, :final args, by: final allowedBy) => {
-      'run': {
-        'program': program.value,
-        'args': args.toJson(),
-        ...by(allowedBy),
-        ...reliedOn(),
+    AllowedRun(:final program, :final args, :final file, by: final allowedBy) =>
+      {
+        'run': {
+          'program': program.value,
+          'args': args.toJson(),
+          'file': file.value,
+          ...by(allowedBy),
+          ...reliedOn(),
+        },
       },
-    },
     AllowedWebRequests(:final granted) => {
       'makeWebRequests': {
         'requests': [

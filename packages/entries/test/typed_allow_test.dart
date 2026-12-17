@@ -48,6 +48,9 @@ final PlaceInTrajectory place = ProposedForAnIntent.at(3, 0, 1);
 final until = DateTime.utc(2026, 12, 7, 12);
 final admission = fixtureEntryId('the admission');
 final makeup = AllowedByMakeup(admission: admission);
+
+/// The program file every granted run in these tests runs.
+final gitFile = AbsoluteProgramPath.parse('/usr/bin/git')!;
 final claudeCodeDriver = DriverName.parse('claude-code-driver')!;
 
 final notes = FileText(RelativePath('notes.txt'), 'the secret text');
@@ -201,7 +204,7 @@ FlightDirectorDecisionOnAction decide(
   modelDriverOf: modelDriverOf ?? modelDrivers,
   onRead: (_) => read ?? const GrantRead(by: null),
   onWrite: (_) => GrantWrite(by: byRow),
-  onRun: (_) => run ?? GrantRun(by: makeup),
+  onRun: (_) => run ?? GrantRun(by: makeup, file: gitFile),
   onWebRequests: (_) =>
       web ??
       GrantWebRequests(
@@ -295,6 +298,82 @@ Map<String, Object?> decisionJson(FlightDirectorDecisionOnAction d) {
 }
 
 void main() {
+  group("a run's program file", () {
+    test(
+      'is an absolute, normalised path JSON can carry, and nothing else',
+      () {
+        for (final good in ['/usr/bin/git', '/opt/suits/r12/programs/ls']) {
+          expect(AbsoluteProgramPath.parse(good)?.value, good, reason: good);
+        }
+        for (final bad in [
+          'git',
+          'usr/bin/git',
+          '',
+          '/',
+          '/usr/bin/',
+          '/usr//bin/git',
+          '/usr/./bin/git',
+          '/usr/../bin/git',
+          '/usr/bin/gi\u0000t',
+          '/usr/bin/\uFFFE',
+          '/usr/bin/\uD800',
+        ]) {
+          expect(AbsoluteProgramPath.parse(bad), isNull, reason: bad);
+        }
+      },
+    );
+
+    test('is recorded with the run and reaches the driver as granted', () {
+      final d = decide(
+        proposalOf(RunAction(ProgramName.parse('git')!, Args.parse(['log'])!)),
+      );
+      expect(
+        (decisionJson(d)['run']!
+            as Map<String, Object?>)['file'], // cast-ok: as written
+        '/usr/bin/git',
+      );
+      expect(
+        (historyOf(d.toEntryBody()).decision as AllowedRun)
+            .file, // cast-ok: decided granting
+        gitFile,
+      );
+      final taken = switch (FlightDirectorDecisionOnAction.readForDriver(
+        d.toEntryBody(),
+        ProgramDriver(suit),
+      )) {
+        ForThisDriver(:final allow) => allow,
+        NotForThisDriver() => fail('not for the program driver'),
+      };
+      expect((taken as AllowedRun).file, gitFile); // cast-ok: decided granting
+    });
+
+    test('a recorded run with a missing or relative file is refused', () {
+      final d = decide(
+        proposalOf(RunAction(ProgramName.parse('git')!, Args.parse(['log'])!)),
+      );
+      final run =
+          decisionJson(d)['run']!
+              as Map<String, Object?>; // cast-ok: as written
+      expect(
+        whyNot(
+          rewritten(d, {
+            'run': {...run, 'file': 'git'},
+          }),
+        ),
+        isNotNull,
+      );
+      expect(
+        whyNot(
+          rewritten(d, {
+            'run': {...run}..remove('file'),
+          }),
+        ),
+        isNotNull,
+      );
+      expect(whyNot(rewritten(d, {'run': run})), isNull);
+    });
+  });
+
   test('each case is built from its proposal and addressed to its kind of '
       'driver', () {
     final decided = [for (final p in eachCase()) decide(p).decision];
