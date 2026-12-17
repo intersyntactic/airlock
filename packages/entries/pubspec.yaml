@@ -12,7 +12,7 @@ environment:
 dependencies:
   checked_json: ^0.7.6
   is_action_vocabulary: ^0.2.0
-  is_agent_loop_entries: ^0.1.0
+  is_agent_loop_entries: ^0.2.0
   is_content_id: ^0.2.1
   is_conversation_vocabulary: ^0.13.0
   is_driver_unit_take_loop: ^0.7.0
@@ -26,7 +26,7 @@ dependencies:
   is_relative_path_vocabulary: ^0.2.2
   is_sign_in_vocabulary: ^0.1.4
   is_trajectory_os_user_vocabulary: ^0.3.0
-  is_web_request_vocabulary: ^0.12.0
+  is_web_request_vocabulary: ^0.12.1
 
 dev_dependencies:
   analyzer: ^14.7.0
