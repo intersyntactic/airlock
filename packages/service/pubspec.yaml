@@ -3,7 +3,7 @@ description: >-
   The flight director: decides each proposed action against the flight
   rules and records every decision through is_logbook's one writer service.
 version: 0.13.1
-repository: https://github.com/intersyntactic/airlock
+repository: https://github.com/intersyntactic/flight_director
 
 environment:
   sdk: ^3.13.0

@@ -4,7 +4,7 @@ description: >-
   proposed action and its rulings on call settings, with the reader a driver
   takes its allows through and the writer a driver's tests build them with.
 version: 0.1.0
-repository: https://github.com/intersyntactic/airlock
+repository: https://github.com/intersyntactic/flight_director
 
 environment:
   sdk: ^3.14.0
