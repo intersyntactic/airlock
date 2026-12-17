@@ -33,6 +33,7 @@ import 'package:is_flight_director_service/is_flight_director_service.dart';
 import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
     show ModelDriver;
 import 'package:is_logbook_client/is_logbook_client.dart' show LogbookReader;
+import 'package:is_slack_posting/is_slack_posting.dart' show SlackPostRequests;
 import 'package:is_teams_posting/is_teams_posting.dart' show TeamsPostRequests;
 
 Future<void> main() async {
@@ -145,10 +146,11 @@ Future<void> main() async {
       onModelCall: grants.onModelCall,
       onPost: grants.onPost,
       webAddressPosts: const TeamsPostRequests(),
-      // No writer wired for pinned-body posts yet: when one is, build its
-      // collection as `PinnedBodyPostWriters.of(writers) ?? (throw
-      // StateError('two post writers claim one address'))`, since a
-      // collision must stop the service, not turn pinned posts off.
+      // Two writers claiming one address must stop the service, not turn
+      // pinned-body posts off.
+      pinnedBodyPosts:
+          PinnedBodyPostWriters.of(const [SlackPostRequests()]) ??
+          (throw StateError('two post writers claim one address')),
     );
   } on StoppedBeforeTheLogbookAnswered {
     stderr.writeln(

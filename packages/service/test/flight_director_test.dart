@@ -32,6 +32,7 @@ import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
 import 'package:is_node_vocabulary/is_node_vocabulary.dart'
     show DecidedBy, EntryId, RuleName, TrajectoryId;
 import 'package:is_account_vocabulary/is_account_vocabulary.dart' show Account;
+import 'package:is_slack_posting/is_slack_posting.dart' show SlackPostRequests;
 import 'package:is_teams_posting/is_teams_posting.dart'
     show teamsPostReadingRule;
 import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
@@ -591,6 +592,30 @@ void main() {
       'text': 'hi',
     });
   });
+
+  test(
+    "a post to Slack's chat.postMessage, drawn by the writer bin/ wires, "
+    'grants the channel pin and the text escaped so it pings no one',
+    () async {
+      const slack = SlackPostRequests();
+      final writers = PinnedBodyPostWriters.of(const [slack])!;
+      final endpoint = _slackChannel('C1234567');
+      final decided = await _decide(
+        on,
+        PostAction(PostContent(text: PostText.parse('<!channel> hi & bye')!))
+            .proposal(at: ProposedForTheModelCall.at(1)),
+        post: PinnedBodyWithWriter(endpoint, writers.writerFor(endpoint)!),
+      );
+      await path(writer()).consider(decided);
+
+      final request = grantedPostRequests().single.proposed;
+      expect(request.account, _account);
+      expect(jsonDecode(request.body!.text), {
+        'channel': 'C1234567',
+        'text': '&lt;!channel&gt; hi &amp; bye',
+      });
+    },
+  );
 
   test('PinnedBodyPostWriters.of refuses two writers that claim one address, '
       'and accepts two that claim different paths on one origin', () {

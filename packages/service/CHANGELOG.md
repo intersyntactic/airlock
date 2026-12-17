@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.15.0
+
+- Posts to Slack: a trajectory whose conversation is in Slack posts
+  through is_slack_posting ^0.2.0's `SlackPostRequests`, as
+  `chat.postMessage` requests with the conversation's pinned fields and
+  the text escaped so it pings no one.
+
 ## 0.14.0
 
 Breaking. The airlock is the flight director, on the newest of everything

@@ -313,6 +313,22 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "0.12.0"
+  is_slack_posting:
+    dependency: transitive
+    description:
+      name: is_slack_posting
+      sha256: "0be44ed8df63228ff23a2a9c49dd8b4c7c0e595b377ca3cf2152c1bc6a58709a"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.2.0"
+  is_slack_vocabulary:
+    dependency: transitive
+    description:
+      name: is_slack_vocabulary
+      sha256: "3039802b141c8c2a3cbb4138a5a1f85fb1c95a569485ad4ac766f9c52c7e3784"
+      url: "https://pub.dev"
+    source: hosted
+    version: "0.2.0"
   is_teams_posting:
     dependency: transitive
     description:

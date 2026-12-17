@@ -7,8 +7,9 @@
 ///
 /// `bin/flight_director_service.dart` is the one place that wires them:
 /// it hands `is_teams_posting`'s `TeamsPostRequests` to
-/// `runFlightDirectorService`'s `webAddressPosts`, which ties only the binary's
-/// tag to the connector's.
+/// `runFlightDirectorService`'s `webAddressPosts` and `is_slack_posting`'s
+/// `SlackPostRequests` to its `pinnedBodyPosts`, which ties only the
+/// binary's tag to the connectors'.
 library;
 
 import 'dart:io';
@@ -40,7 +41,7 @@ Iterable<StringLiteral> _directiveUris(String source) sync* {
 bool _isPostingPackage(String packageName) => packageName.endsWith('_posting');
 
 /// The posting packages bin/ wires, and nothing else imports.
-const _postingWiredByBin = {'is_teams_posting'};
+const _postingWiredByBin = {'is_slack_posting', 'is_teams_posting'};
 
 void main() {
   test('pubspec.yaml names no *_posting dependency beyond those bin/ '
