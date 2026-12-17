@@ -331,34 +331,6 @@ void main() {
   });
 
   group("a run's program file", () {
-    test(
-      'is an absolute, normalised path JSON can carry, and nothing else',
-      () {
-        for (final good in ['/usr/bin/git', '/opt/suits/r12/programs/ls']) {
-          expect(AbsoluteProgramPath.parse(good)?.value, good, reason: good);
-        }
-        for (final bad in [
-          'git',
-          'usr/bin/git',
-          '',
-          '/',
-          '/usr/bin/',
-          '/usr//bin/git',
-          '/usr/./bin/git',
-          '/usr/../bin/git',
-          '/usr/bin/gi\u0000t',
-          '/usr/bin/\uFFFE',
-          '/usr/bin/\uD800',
-          '/usr/bin/git\n',
-          '/usr/bin/g it',
-          '/usr/bin/\tgit',
-        ]) {
-          expect(AbsoluteProgramPath.parse(bad), isNull, reason: bad);
-          expect(ProgramsFolder.parse(bad), isNull, reason: bad);
-        }
-      },
-    );
-
     test("is the ruling's folder and the program's name, and nothing else", () {
       final ls = ProgramName.parse('ls')!;
       final d = decide(

@@ -94,7 +94,7 @@ Allow<Object> _allowFromJson(Object? raw, AllowHead head, String field) {
         final program =
             ProgramName.parse(json.string('program')) ??
             (throw FormatException('$at.program: not a program'));
-        final file = _namingField(AbsoluteProgramPath.fromJson)(
+        final file = _namingField(_fromPlain(AbsoluteProgramPath.fromJson))(
           json.raw('file'),
           '$at.file',
         );

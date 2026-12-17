@@ -16,8 +16,9 @@
   recorded as the run's `file`. A recorded run whose file is not the one
   its program names is refused. The program driver runs that file as
   given, with no PATH search.
-- `Suit` comes from `is_trajectory_os_user_vocabulary`, and `Args` from
-  `is_program_request_vocabulary` 0.7 through `Args.parse`.
+- `Suit` comes from `is_trajectory_os_user_vocabulary`, and `Args`,
+  `ProgramsFolder` and `AbsoluteProgramPath` from
+  `is_program_request_vocabulary` 0.7.1.
 - `readForDriver` takes the trajectory now wearing the driver's suit,
   `wornBy`, and an allow to the driver decided on any other trajectory
   is `NotForThisWearing`: it was decided under that wearing's terms, such

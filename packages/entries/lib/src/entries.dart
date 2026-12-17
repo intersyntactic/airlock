@@ -29,7 +29,6 @@ import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart';
 import 'package:is_sign_in_vocabulary/is_sign_in_vocabulary.dart';
 import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart';
 
-part 'absolute_program_path.dart';
 part 'allow.dart';
 part 'call_settings.dart';
 part 'deciding.dart';
