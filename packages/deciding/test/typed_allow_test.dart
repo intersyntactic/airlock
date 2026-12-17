@@ -7,14 +7,7 @@ import 'package:is_agent_loop_entries/is_agent_loop_entries.dart';
 import 'package:is_content_id/is_content_id.dart';
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart';
 import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
-    show
-        Driver,
-        FileDriver,
-        ModelDriver,
-        ProgramDriver,
-        WebDriver,
-        fileDriverOf,
-        programDriverOf;
+    show Driver, FileDriver, ModelDriver, ProgramDriver, WebDriver;
 import 'package:is_file_request_vocabulary/is_file_request_vocabulary.dart';
 import 'package:is_flight_director_deciding/is_flight_director_deciding.dart';
 import 'package:is_flight_director_entries/is_flight_director_entries.dart';
@@ -31,7 +24,7 @@ import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
 import 'package:is_model_vocabulary/is_model_vocabulary.dart';
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
 import 'package:is_trajectory_os_user_vocabulary/is_trajectory_os_user_vocabulary.dart'
-    show Suit;
+    show Agency, FileDriverUser, NumberedSuit, OneUser, ProgramDriverUser, Suit;
 import 'package:is_program_request_vocabulary/is_program_request_vocabulary.dart';
 import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart';
 import 'package:is_node_vocabulary/is_node_vocabulary.dart';
@@ -42,8 +35,9 @@ import 'package:test/test.dart';
 
 import 'fixtures.dart';
 
-final suit = Suit.parse('suit-1')!;
-final otherSuit = Suit.parse('suit-2')!;
+final agency = Agency.parse('hart')!;
+final suit = NumberedSuit.of(agency, 1)!;
+final otherSuit = NumberedSuit.of(agency, 2)!;
 final trajectoryId = idOf('started root');
 final PlaceInTrajectory place = ProposedForAnIntent.at(3, 0, 1);
 final until = DateTime.utc(2026, 12, 7, 12);
@@ -202,7 +196,9 @@ FlightDirectorDecisionOnAction decide(
   FetchRuling? fetch,
   ModelCallRuling? model,
   ModelDriver? Function(ModelSignInName signIn)? modelDriverOf,
+  Agency? deciderAgency,
 }) => proposal.decided(
+  agency: deciderAgency ?? agency,
   validUntil: until,
   blocked: blocked ?? {},
   modelDriverOf: modelDriverOf ?? modelDrivers,
@@ -302,6 +298,54 @@ Map<String, Object?> decisionJson(FlightDirectorDecisionOnAction d) {
 }
 
 void main() {
+  group("the flight director decides only for its own agency's suits", () {
+    final write = WriteAction(FileText(RelativePath('notes.txt'), 'text'));
+    test(
+      "a numbered suit of another agency is denied, whatever is proposed",
+      () {
+        final enspyr = NumberedSuit.of(Agency.parse('enspyr')!, 1)!;
+        for (final action in <Action<Object>>[
+          write,
+          RunAction(ProgramName.parse('git')!, Args.parse(['status'])!),
+          AskTheModelAction(modelCall),
+        ]) {
+          expect(
+            decide(proposalOf(action, on: enspyr)).decision,
+            isA<Deny>().having(
+              (d) => d.reason,
+              'reason',
+              const RefusedByRules('its suit is another agency\'s'),
+            ),
+            reason: '$action',
+          );
+        }
+      },
+    );
+
+    test("its own agency's numbered suit is decided as usual", () {
+      expect(
+        decide(proposalOf(write)).decision,
+        isA<AllowedWrite>().having(
+          (a) => a.driver.name.name,
+          'driver',
+          'hart-file-driver-suit-1',
+        ),
+      );
+    });
+
+    test("root carries no agency, so its allows go to this agency's root "
+        'drivers', () {
+      expect(
+        decide(proposalOf(write, on: OneUser.root)).decision,
+        isA<AllowedWrite>().having(
+          (a) => a.driver.name.name,
+          'driver',
+          'hart-file-driver-root',
+        ),
+      );
+    });
+  });
+
   group("a run's program file", () {
     test("is the ruling's folder and the program's name, and nothing else", () {
       final ls = ProgramName.parse('ls')!;
@@ -367,7 +411,7 @@ void main() {
       );
       final taken = switch (FlightDirectorDecisionOnAction.readForDriver(
         d.toEntryBody(),
-        ProgramDriver(suit),
+        ProgramDriver(ProgramDriverUser.of(suit)),
       )) {
         ForThisDriver(:final allow) => allow,
         NotForThisDriver() => fail('not for the program driver'),
@@ -435,10 +479,10 @@ void main() {
           },
       ],
       [
-        'file-driver-suit-1',
-        'file-driver-suit-1',
-        'file-driver-suit-1',
-        'program-driver-suit-1',
+        'hart-file-driver-suit-1',
+        'hart-file-driver-suit-1',
+        'hart-file-driver-suit-1',
+        'hart-program-driver-suit-1',
         'web-driver',
         'web-driver',
         'claude-code-driver',
@@ -540,7 +584,7 @@ void main() {
     final write = decide(proposalOf(WriteAction(notes)));
     final forFiles = FlightDirectorDecisionOnAction.readForDriver(
       write.toEntryBody(),
-      FileDriver(suit),
+      FileDriver(FileDriverUser.of(suit)),
     );
     expect(
       switch (forFiles) {
@@ -553,8 +597,8 @@ void main() {
       (AllowedWrite, write.proposed),
     );
     for (final driver in <Driver>[
-      FileDriver(otherSuit),
-      ProgramDriver(suit),
+      FileDriver(FileDriverUser.of(otherSuit)),
+      ProgramDriver(ProgramDriverUser.of(suit)),
       WebDriver.web,
       ModelDriver.named(claudeCodeDriver)!,
     ]) {
@@ -584,7 +628,7 @@ void main() {
     expect(
       FlightDirectorDecisionOnAction.readForDriver(
         denied.toEntryBody(),
-        FileDriver(suit),
+        FileDriver(FileDriverUser.of(suit)),
       ),
       isA<NotForThisDriver>(),
     );
@@ -592,7 +636,7 @@ void main() {
     expect(
       () => FlightDirectorDecisionOnAction.readForDriver(
         Uint8List.fromList(utf8.encode('not a body')),
-        FileDriver(suit),
+        FileDriver(FileDriverUser.of(suit)),
       ),
       throwsFormatException,
     );
@@ -610,22 +654,19 @@ void main() {
     expect(
       FlightDirectorDecisionOnAction.readForDriver(
         toWeb,
-        FileDriver(suit),
+        FileDriver(FileDriverUser.of(suit)),
       ),
       isA<NotForThisDriver>(),
     );
     expect(
       FlightDirectorDecisionOnAction.readForDriver(
         garbageUnder(DenyHead.deny),
-        FileDriver(suit),
+        FileDriver(FileDriverUser.of(suit)),
       ),
       isA<NotForThisDriver>(),
     );
     expect(
-      () => FlightDirectorDecisionOnAction.readForDriver(
-        toWeb,
-        WebDriver.web,
-      ),
+      () => FlightDirectorDecisionOnAction.readForDriver(toWeb, WebDriver.web),
       throwsA(
         isA<FormatException>().having(
           (e) => e.message,
@@ -701,7 +742,7 @@ void main() {
         rewritten(
           decide(proposalOf(AskTheModelAction(modelCall))),
           decisionJson(decide(proposalOf(AskTheModelAction(modelCall)))),
-          driver: fileDriverOf(suit),
+          driver: FileDriver(FileDriverUser.of(suit)).name,
         ),
         'decided.decision.model: addressed to a driver not of its kind',
       ),
@@ -751,8 +792,8 @@ void main() {
     ); // cast-ok: checked above
     // A file, program or web driver's name is no model driver's.
     for (final name in [
-      fileDriverOf(suit),
-      programDriverOf(suit),
+      FileDriver(FileDriverUser.of(suit)).name,
+      ProgramDriver(ProgramDriverUser.of(suit)).name,
       WebDriver.web.name,
     ]) {
       expect(ModelDriver.named(name), isNull, reason: '$name');
@@ -1531,7 +1572,7 @@ void main() {
     final head =
         DecisionBody.parse(forging.toEntryBody())!.head
             as AllowHead; // cast-ok: decided as an allow
-    expect(head.driver, programDriverOf(suit));
+    expect(head.driver, ProgramDriver(ProgramDriverUser.of(suit)).name);
     expect(head.validUntil, until);
   });
 
@@ -1860,7 +1901,7 @@ void main() {
       expect(
         (takenBy(
               proposalOf(ReadAction(RelativePath('a.dart'))),
-              FileDriver(suit),
+              FileDriver(FileDriverUser.of(suit)),
             ) as AllowedRead) // cast-ok: decided granting
             .path,
         RelativePath('a.dart'),
@@ -1868,19 +1909,21 @@ void main() {
       expect(
         (takenBy(
               proposalOf(ReadBytesAction(RelativePath('a.docx'))),
-              FileDriver(suit),
+              FileDriver(FileDriverUser.of(suit)),
             ) as AllowedReadBytes) // cast-ok: decided granting
             .path,
         RelativePath('a.docx'),
       );
       final file =
-          (takenBy(proposalOf(WriteAction(notes)), FileDriver(suit))
-                  as AllowedWrite) // cast-ok: decided granting
+          (takenBy(
+                proposalOf(WriteAction(notes)),
+                FileDriver(FileDriverUser.of(suit)),
+              ) as AllowedWrite) // cast-ok: decided granting
               .file;
       expect((file.path, file.text), (notes.path, notes.text));
       final run = takenBy(
         proposalOf(RunAction(git, Args.parse(['log', '-1'])!)),
-        ProgramDriver(suit),
+        ProgramDriver(ProgramDriverUser.of(suit)),
       ) as AllowedRun; // cast-ok: decided granting
       expect(run.program, git);
       expect(run.args.args, ['log', '-1']);
@@ -1923,7 +1966,7 @@ void main() {
           AllowHead(:final driver, :final validUntil) => (driver, validUntil),
           DenyHead() => null,
         },
-        (fileDriverOf(suit), until),
+        (FileDriver(FileDriverUser.of(suit)).name, until),
       );
       final denyBody = DecisionBody.parse(deny.toEntryBody())!;
       expect(denyBody.head, same(DenyHead.deny));

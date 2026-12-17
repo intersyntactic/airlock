@@ -27,9 +27,9 @@ is for is read from the entry's head before anything else, so an entry for
 another driver is `NotForThisDriver` however the rest of it reads, and one
 for this driver that does not read throws a `FormatException`. Whether a
 suit's driver may take an allow decided on a trajectory is checked by the
-logbook at the take, from is_logbook 0.17.2, so the reader does not ask
-which trajectory the suit is assigned to. Deploy a driver on this package with that
-logbook.
+logbook at the take, from is_logbook 0.17.2: the suit must be assigned to
+the programs started for that trajectory. So the reader does not ask.
+Deploy a driver on this package with that logbook.
 
 A driver's tests write real decision bytes through the same factories the
 flight director uses: an allow through its case's `of` (`AllowedRead.of`,

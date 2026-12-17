@@ -181,4 +181,3 @@ ProposedRequest teamsPost(String text) => ProposedRequest.change(
   signIn: hart,
   body: RequestBody(teamsMessageOf(text), ContentType.json),
 );
-

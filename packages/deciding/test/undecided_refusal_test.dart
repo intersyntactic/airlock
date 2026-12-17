@@ -13,14 +13,15 @@ import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart'
     show readOutcomeOfProposedAction;
 import 'package:is_trajectory_os_user_vocabulary/is_trajectory_os_user_vocabulary.dart'
-    show Suit;
+    show Agency, FileDriverUser, NumberedSuit, ProgramDriverUser;
 import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart';
 import 'package:is_node_vocabulary/is_node_vocabulary.dart';
 import 'package:test/test.dart';
 
 import 'fixtures.dart';
 
-final suit = Suit.parse('suit-1')!;
+final agency = Agency.parse('hart')!;
+final suit = NumberedSuit.of(agency, 1)!;
 final record = (id: idOf('started root'), suit: suit, post: null);
 final PlaceInTrajectory place = ProposedForAnIntent.at(3, 0, 1);
 
@@ -132,8 +133,8 @@ void main() {
 
       test('is nothing for any driver', () {
         for (final Driver driver in [
-          FileDriver(suit),
-          ProgramDriver(suit),
+          FileDriver(FileDriverUser.of(suit)),
+          ProgramDriver(ProgramDriverUser.of(suit)),
           WebDriver.web,
           ModelDriver.named(DriverName.parse('claude-code-driver')!)!,
         ]) {

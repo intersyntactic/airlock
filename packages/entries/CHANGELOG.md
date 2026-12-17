@@ -1,3 +1,12 @@
+## 0.3.0
+
+- **Breaking:** on is_trajectory_os_user_vocabulary ^0.4.0 and
+  is_driver_unit_take_loop ^0.9.0, so a file or program driver is named
+  for its driver user, `<agency>-file-driver-suit-<n>`, and a suit is
+  `<agency>-suit-<n>` or `root`. Also on is_flight_rules ^0.30.0,
+  is_action_vocabulary ^0.3.0, is_agent_loop_entries ^0.3.0 and
+  is_file_request_vocabulary ^0.9.0, the same round's releases.
+
 ## 0.2.0
 
 - **Breaking:** `readForDriver(body, driver)` takes the `Driver` alone.
