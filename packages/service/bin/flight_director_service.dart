@@ -129,6 +129,7 @@ Future<void> main() async {
             postEndpoint: postEndpoint,
           ),
       onProgramDriverServing: grants.noteProgramDriverServing,
+      onProgramDriverStopped: grants.noteProgramDriverStopped,
       onRulesVersion: grants.noteRulesVersion,
       onCallSettingsChosen: grants.noteAllowedCallSettingsChoice,
       writeAllowedCallSettingsChoice: writer.writeAllowedCallSettingsChoice,

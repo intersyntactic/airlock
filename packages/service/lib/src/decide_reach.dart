@@ -9,7 +9,7 @@ import 'package:is_action_vocabulary/is_action_vocabulary.dart'
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
     show PostEndpoint;
 import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
-    show ModelDriver;
+    show ModelDriver, UnitRun;
 import 'package:is_flight_director_deciding/is_flight_director_deciding.dart';
 import 'package:is_flight_director_entries/is_flight_director_entries.dart';
 import 'package:is_flight_rules/is_flight_rules.dart';
@@ -65,7 +65,7 @@ final class GrantsReaches {
   final _admissionOf = <TrajectoryId, EntryId>{};
   final _postEndpointOf = <TrajectoryId, PostEndpoint?>{};
   final _newestAllowedChoiceOf = <TrajectoryId, CallChoiceDecision>{};
-  final _programsFolderOf = <Suit, ProgramsFolder>{};
+  final _programsServedFor = <Suit, ({UnitRun run, ProgramsFolder folder})>{};
   RulesVersion? _rulesVersion;
 
   /// [trajectory]'s own makeup, the entry that admitted it, its post
@@ -95,12 +95,25 @@ final class GrantsReaches {
     _newestAllowedChoiceOf[trajectory] = decision;
   }
 
-  /// [user]'s program driver serves programs from [folder], as its newest
-  /// serving entry says. Another agency's driver is ignored: deciding denies
-  /// every proposal on its suits.
-  void noteProgramDriverServing(ProgramDriverUser user, ProgramsFolder folder) {
+  /// [user]'s program driver serves programs from [folder] in its process
+  /// [run], as its newest serving entry says. Another agency's driver is
+  /// ignored: deciding denies every proposal on its suits.
+  void noteProgramDriverServing(
+    ProgramDriverUser user,
+    UnitRun run,
+    ProgramsFolder folder,
+  ) {
     if (user.agency != _agency) return;
-    _programsFolderOf[user.suit] = folder;
+    _programsServedFor[user.suit] = (run: run, folder: folder);
+  }
+
+  /// [user]'s program driver process [run] stopped. It ends only that run,
+  /// so a stop arriving after a newer run's serving ends nothing.
+  void noteProgramDriverStopped(ProgramDriverUser user, UnitRun run) {
+    if (user.agency != _agency) return;
+    if (_programsServedFor[user.suit]?.run == run) {
+      _programsServedFor.remove(user.suit);
+    }
   }
 
   ModelDriver? modelDriverOf(ModelSignInName signIn) =>
@@ -119,7 +132,7 @@ final class GrantsReaches {
     if (!makeup.allowsProgram(action.program)) {
       return Refuse(RefusedByRules('not granted: runs ${action.program}'));
     }
-    final folder = _programsFolderOf[suit];
+    final folder = _programsServedFor[suit]?.folder;
     if (folder == null) {
       return const Refuse(
         RefusedByRules('no program driver serves this suit yet'),

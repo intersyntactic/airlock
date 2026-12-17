@@ -12,6 +12,8 @@ import 'package:is_action_vocabulary/is_action_vocabulary.dart'
         PostAction,
         RunAction,
         WriteAction;
+import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
+    show UnitRun;
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
     show PostContent, PostEndpoint, PostText, PostsUnderWebAddress;
 import 'package:is_flight_director_service/is_flight_director_service.dart';
@@ -35,6 +37,9 @@ final _startingModel = ModelAndSignIn(
   model: ModelName.parse('claude-opus-5-5')!,
 );
 final _rulesEntry = fakeEntryId(Uint8List.fromList([9, 9, 9]));
+final _suit1Driver = ProgramDriverUser.of(suitNumbered(1));
+final _runA = UnitRun.parse('a' * 32)!;
+final _runB = UnitRun.parse('b' * 32)!;
 
 /// A [GrantsReaches] that has read [_trajectory]'s admission, with
 /// [makeup] and [postEndpoint], as `runFlightDirectorService`'s
@@ -442,15 +447,13 @@ void main() {
     final drawing = ProgramName.parse('teams-post-drawing')!;
     final folder = ProgramsFolder.parse('/opt/programs')!;
     RunAction run(ProgramName program) => RunAction(program, Args.parse([])!);
+    final runningDrawing = run(drawing);
 
     test('a run is granted by the makeup for a program it lists in '
         'programsItMayRun, from the folder its suit\'s program driver '
         'serves, naming the admission', () {
       final grants = _grants(makeup: _makeup(programsItMayRun: [drawing]))
-        ..noteProgramDriverServing(
-          ProgramDriverUser.of(suitNumbered(1)),
-          folder,
-        );
+        ..noteProgramDriverServing(_suit1Driver, _runA, folder);
       expect(
         grants.onRun(_trajectory, suitNumbered(1), run(drawing)),
         isA<GrantRun>()
@@ -462,10 +465,7 @@ void main() {
     test('a run is refused, naming the program, for one not in '
         'programsItMayRun', () {
       final grants = _grants(makeup: _makeup(programsItMayRun: [drawing]))
-        ..noteProgramDriverServing(
-          ProgramDriverUser.of(suitNumbered(1)),
-          folder,
-        );
+        ..noteProgramDriverServing(_suit1Driver, _runA, folder);
       expect(
         grants.onRun(
           _trajectory,
@@ -488,12 +488,39 @@ void main() {
       );
     });
 
+    test('a run is refused once the program driver process serving its suit '
+        'stops', () {
+      final grants = _grants(makeup: _makeup(programsItMayRun: [drawing]))
+        ..noteProgramDriverServing(_suit1Driver, _runA, folder)
+        ..noteProgramDriverStopped(_suit1Driver, _runA);
+      expect(
+        grants.onRun(_trajectory, suitNumbered(1), runningDrawing),
+        isA<Refuse>().having(
+          (r) => r.reason.why,
+          'why',
+          'no program driver serves this suit yet',
+        ),
+      );
+    });
+
+    test("a stop of an earlier run doesn't end a newer run's serving", () {
+      final grants = _grants(makeup: _makeup(programsItMayRun: [drawing]))
+        ..noteProgramDriverServing(_suit1Driver, _runA, folder)
+        ..noteProgramDriverServing(_suit1Driver, _runB, folder)
+        ..noteProgramDriverStopped(_suit1Driver, _runA);
+      expect(
+        grants.onRun(_trajectory, suitNumbered(1), runningDrawing),
+        isA<GrantRun>(),
+      );
+    });
+
     test("another agency's program driver serving the same suit number "
         'says nothing about this agency\'s suit', () {
       final otherAgency = Agency.parse('other')!;
       final grants = _grants(makeup: _makeup(programsItMayRun: [drawing]))
         ..noteProgramDriverServing(
           ProgramDriverUser.of(NumberedSuit.of(otherAgency, 1)!),
+          _runA,
           folder,
         );
       expect(

@@ -10,6 +10,7 @@ import 'package:is_action_vocabulary/is_action_vocabulary.dart'
     show
         AskTheModelAction,
         FetchAction,
+        ModelRequestEntryId,
         MakeWebRequestsAction,
         PostAction,
         RunAction,
@@ -46,7 +47,10 @@ import 'package:is_docking_station_entries/trajectory_followers.dart'
 import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
     show
         DriverProcessServing,
+        DriverProcessStopped,
         ModelDriver,
+        ProgramDriver,
+        UnitRun,
         OtherDriverProcessServing,
         ProgramDriverProcessServing;
 import 'package:is_flight_director_deciding/is_flight_director_deciding.dart';
@@ -524,6 +528,36 @@ TrajectoryMakeup _readMakeup(JsonObject json) => TrajectoryMakeup.fromJson(
   check: ProposalCheck.none,
 );
 
+/// Of [entries], a trajectory's model-request and piece entries by id, the
+/// ones [call] names: its request entry, then each piece the request
+/// names that is among them. Deciding checks these, so one missing or
+/// unreadable is denied there; this only spares it every other entry.
+List<Uint8List> _entriesTheCallNames(
+  Map<EntryId, Uint8List> entries,
+  ModelRequestEntryId call,
+) {
+  final request = entries[call.request];
+  if (request == null) return const [];
+  final ModelRequestFromPieces named;
+  try {
+    final first = request.indexOf(0x0a);
+    final second = first < 0 ? -1 : request.indexOf(0x0a, first + 1);
+    if (second < 0) return [request];
+    named = ModelRequestFromPieces.fromJson(
+      JsonObject.decode(
+        utf8.decode(Uint8List.sublistView(request, second + 1)),
+      ),
+    );
+  } on FormatException {
+    return [request];
+  }
+  return [
+    request,
+    for (final piece in {...named.systemPrompt.pieces, ...named.request.pieces})
+      ?entries[piece],
+  ];
+}
+
 final _admittedKind = DockingStationEntryKind.eventAdmittedToMission;
 final _rulesVersionKind = DockingStationEntryKind.rulesVersion;
 final _assignedKind = UsersAssignedToTrajectory.kind;
@@ -538,6 +572,7 @@ final _allowedCallSettingsChoiceKind =
 final _refusedCallSettingsChoiceKind =
     FlightDirectorRefusedCallSettingsChoice.kind;
 final _servingKind = Kind.driverProcessServing;
+final _stoppedKind = Kind.driverProcessStopped;
 final _modelRequestKind = ModelRequestFromPieces.kind;
 final _modelRequestPieceKind = ModelRequestPiece.kind;
 
@@ -559,6 +594,7 @@ final kindsTheFlightDirectorReads = {
   _allowedCallSettingsChoiceKind,
   _refusedCallSettingsChoiceKind,
   _servingKind,
+  _stoppedKind,
   _modelRequestKind,
   _modelRequestPieceKind,
 };
@@ -805,8 +841,9 @@ Future<void> runFlightDirectorService({
     FlightDirectorRefusedCallSettingsChoice refused,
   )
   writeRefusedCallSettingsChoice,
-  void Function(ProgramDriverUser user, ProgramsFolder folder)?
+  void Function(ProgramDriverUser user, UnitRun run, ProgramsFolder folder)?
   onProgramDriverServing,
+  void Function(ProgramDriverUser user, UnitRun run)? onProgramDriverStopped,
   required Agency agency,
   required ModelDriver? Function(ModelSignInName signIn) modelDriverOf,
   required ReadRuling Function(TrajectoryId trajectory, RelativePath path)
@@ -845,11 +882,11 @@ Future<void> runFlightDirectorService({
   final suitOf = <TrajectoryId, Suit>{};
   final postEndpointOf = <TrajectoryId, PostEndpoint?>{};
 
-  // Each trajectory's model-request and model-request-piece entries, as the
-  // logbook stores them, read from that trajectory's own chain: what a
-  // model call on it is checked against, so an entry another trajectory
-  // holds is never sent with it.
-  final modelRequestEntriesOf = <TrajectoryId, List<Uint8List>>{};
+  // Each open trajectory's model-request and model-request-piece entries,
+  // by id, as the logbook stores them, read from that trajectory's own
+  // chain: what a model call on it is checked against, so an entry another
+  // trajectory holds is never sent with it. Dropped when it closes.
+  final modelRequestEntriesOf = <TrajectoryId, Map<EntryId, Uint8List>>{};
   final trajectories = <TrajectoryId, Trajectory>{};
   final answered = <EntryId>{};
   final buffered = <_Buffered>[];
@@ -1139,7 +1176,10 @@ Future<void> runFlightDirectorService({
               action,
               EntriesReadFromTrajectory(
                 entry.trajectory,
-                modelRequestEntriesOf[entry.trajectory] ?? const [],
+                _entriesTheCallNames(
+                  modelRequestEntriesOf[entry.trajectory] ?? const {},
+                  action.requestEntry,
+                ),
               ),
             ),
             onPost: (action) => onPost(entry.trajectory, action),
@@ -1545,6 +1585,8 @@ Future<void> runFlightDirectorService({
             await writeLogbookEntry(line);
             break;
           }
+          // A closed trajectory's model calls can no longer be allowed.
+          modelRequestEntriesOf.remove(closed);
           if (trajectories.containsKey(closed)) break;
           await refuseAwaiting(
             closed,
@@ -1727,14 +1769,18 @@ Future<void> runFlightDirectorService({
             buffered.add(entry);
           }
 
-        case Entry(:final kind, :final trajectory, recorded: final recorded)
+        case Entry(
+              :final kind,
+              :final entryId,
+              :final trajectory,
+              recorded: final recorded,
+            )
             when kind == _modelRequestKind || kind == _modelRequestPieceKind:
           // Kept only when the logbook says whose chain it is on: a model
           // call on a trajectory is checked against these alone.
           if (trajectory != null) {
-            modelRequestEntriesOf
-                .putIfAbsent(trajectory, () => [])
-                .add(recorded);
+            modelRequestEntriesOf.putIfAbsent(trajectory, () => {})[entryId] =
+                recorded;
           }
 
         case Entry(:final kind, :final id, :final body)
@@ -1753,11 +1799,27 @@ Future<void> runFlightDirectorService({
           switch (serving) {
             case ProgramDriverProcessServing(
               :final user,
+              :final run,
               :final programsFolder,
             ):
-              onProgramDriverServing?.call(user, programsFolder);
+              onProgramDriverServing?.call(user, run, programsFolder);
             case OtherDriverProcessServing():
               break;
+          }
+
+        case Entry(:final kind, :final id, :final body)
+            when kind == _stoppedKind:
+          final DriverProcessStopped stopped;
+          try {
+            stopped = DriverProcessStopped.fromEntryBody(body);
+          } on FormatException catch (e) {
+            final line = '${id.hex}: driver-process-stopped unreadable: $e';
+            say(line);
+            await writeLogbookEntry(line);
+            break;
+          }
+          if (ProgramDriver.named(stopped.driver)?.user case final user?) {
+            onProgramDriverStopped?.call(user, stopped.run);
           }
 
         case Entry():
