@@ -346,10 +346,11 @@ void main() {
     await harness.stop();
   });
 
-  Airlock airlock() => Airlock(LogbookClient(harness.socketPath));
+  FlightDirectorEntryWriter writer() =>
+      FlightDirectorEntryWriter(LogbookClient(harness.socketPath));
 
-  Trajectory path(Airlock a) =>
-      Trajectory(id: on.trajectory, airlock: a, suit: _suit);
+  Trajectory path(FlightDirectorEntryWriter a) =>
+      Trajectory(id: on.trajectory, writer: a, suit: _suit);
 
   /// The kinds of the entries after the first [skip], in logbook order.
   List<String> kindsAfter(int skip) => [
@@ -372,7 +373,7 @@ void main() {
   ]) {
     test('an allowed $program writes its decision and nothing after it: the '
         'driver that takes it answers it', () async {
-      final trajectory = path(airlock());
+      final trajectory = path(writer());
       final results = <Object>[];
       trajectory.results.listen(results.add);
       final before = _entries(harness.journalDir).length;
@@ -391,7 +392,7 @@ void main() {
 
   test('a denied read writes an outcome-of-proposed-action entry, so the loop '
       'waiting on it is answered', () async {
-    final trajectory = path(airlock());
+    final trajectory = path(writer());
     final decided = await _decide(
       on,
       _proposal(ReadAction(RelativePath.parse('a.txt')!), place: 4),
@@ -424,7 +425,7 @@ void main() {
   test('a decision entry for a fetch names its origin and sign-in, allowed '
       'or denied, each on a chain of its own', () async {
     final origin = Origin.parse('https://smba.trafficmanager.net')!;
-    final trajectory = path(airlock());
+    final trajectory = path(writer());
 
     String fetch(int place, SignIn? signIn) =>
         FetchAction(WebFetch(origin, keep: BodyToKeep.none, signIn: signIn))
@@ -467,7 +468,7 @@ void main() {
 
   test('a result answering a proposed action is outcomeOfProposedAction, '
       'not a human line', () async {
-    final trajectory = path(airlock());
+    final trajectory = path(writer());
     final decided = await _decide(
       on,
       _proposal(
@@ -501,7 +502,7 @@ void main() {
       ProposalToDecide() => throw StateError('the test proposal read'),
     };
 
-    await airlock().writeRefusal(refusal);
+    await writer().writeRefusal(refusal);
 
     final entries = _entries(harness.journalDir);
     final denial = entries.singleWhere(
@@ -561,7 +562,7 @@ void main() {
         postHi(),
         post: UnderWebAddressWithWriter(endpoint, const _FakeWebAddressPosts()),
       );
-      await path(airlock()).consider(decided);
+      await path(writer()).consider(decided);
 
       final request = grantedPostRequests().single.proposed;
       expect(request.signIn, _signIn);
@@ -581,7 +582,7 @@ void main() {
         _FakePinnedBodyPosts({_slackPostMessage}),
       ),
     );
-    await path(airlock()).consider(decided);
+    await path(writer()).consider(decided);
 
     final request = grantedPostRequests().single.proposed;
     expect(request.signIn, _signIn);

@@ -66,7 +66,7 @@ List<String> _skippedEntryLines(Directory journalDir) =>
         .toList();
 
 /// Stores [entry] in the logbook through [writer], so the logbook holds
-/// the very bytes a test then hands [runAirlockService] in an order of
+/// the very bytes a test then hands [runFlightDirectorService] in an order of
 /// its own choosing: the logbook accepts a decision only on an entry it
 /// stores.
 Future<ObjectId> _store(LogbookWriter writer, Entry entry) async {
@@ -264,7 +264,7 @@ Future<EntryId> _proposeUnreadable(LogbookWriter writer) async {
 
 /// [proposedId]'s answer, if any of [harness]'s entries already carry one;
 /// waits up to [timeout] (polling every 20ms), rather than for a listener
-/// end `runAirlockService` never reaches.
+/// end `runFlightDirectorService` never reaches.
 Future<({EntryId proposed, JsonValue result})?> _awaitAnswer(
   LogbookServiceHarness harness,
   EntryId proposedId, {
@@ -351,7 +351,7 @@ List<JsonObject> _entriesOfKind(Directory journalDir, Kind kind) =>
 
 /// Polls [read] every 20ms until it answers non-null, or fails the test
 /// after [timeout]: for a value a closure captures as a side effect of
-/// [runAirlockService] reading an entry, with no logbook write of its own
+/// [runFlightDirectorService] reading an entry, with no logbook write of its own
 /// to poll for.
 Future<T> _awaitValue<T extends Object>(
   T? Function() read, {
@@ -375,9 +375,9 @@ ModelCallRuling _refuseModelCall(AskTheModelAction _) => _notProposedHere;
 ModelDriver? _noModelDriver(ModelSignInName _) => null;
 void _sayNothing(String _) {}
 
-/// [runAirlockService] writing to [harness]'s logbook and, unless
+/// [runFlightDirectorService] writing to [harness]'s logbook and, unless
 /// [subscribe] says otherwise, reading the kinds production reads
-/// ([kindsTheAirlockReads]): every read granted unless [onRead] says
+/// ([kindsTheFlightDirectorReads]): every read granted unless [onRead] says
 /// otherwise, and every model call refused unless [onModelCall] says
 /// otherwise. [now] dates each allow's `validUntil`, and [startTimer] is
 /// what an expiry waits on. It drains only when [drainOn] fires.
@@ -411,21 +411,23 @@ Future<void> _runService(
   Timer Function(Duration wait, void Function() then) startTimer = Timer.new,
 }) {
   final index = entryIndex ?? EntryIndex();
-  final airlock = Airlock(sends ?? LogbookClient(harness.socketPath));
-  return runAirlockService(
+  final writer = FlightDirectorEntryWriter(
+    sends ?? LogbookClient(harness.socketPath),
+  );
+  return runFlightDirectorService(
     subscribe:
         subscribe ??
         () =>
             LogbookReader(harness.readSocketPath!)
-                .subscribe(kinds: kindsTheAirlockReads),
-    airlock: airlock,
+                .subscribe(kinds: kindsTheFlightDirectorReads),
+    writer: writer,
     proposalsEnabled: proposalsEnabled,
     entryIndex: index,
-    writeRefusal: writeRefusal ?? airlock.writeRefusal,
-    writeLogbookEntry: airlock.writeLogbookEntry,
-    writeOutcomeExtending: airlock.writeOutcomeExtending,
-    writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-    writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+    writeRefusal: writeRefusal ?? writer.writeRefusal,
+    writeLogbookEntry: writer.writeLogbookEntry,
+    writeOutcomeExtending: writer.writeOutcomeExtending,
+    writeAllowedCallSettingsChoice: writer.writeAllowedCallSettingsChoice,
+    writeRefusedCallSettingsChoice: writer.writeRefusedCallSettingsChoice,
     say: say,
     onTrajectoryStarted: onTrajectoryStarted,
     onCallSettingsChosen: onCallSettingsChosen,
@@ -472,7 +474,7 @@ Future<void> _runOnceAndDrain(
     now: now,
     startTimer: startTimer,
     say: (line) {
-      if (line.contains('airlock service: live') && !caughtUp.isCompleted) {
+      if (line.contains('flight director: live') && !caughtUp.isCompleted) {
         caughtUp.complete();
       }
     },
@@ -1167,7 +1169,7 @@ void main() {
         subscribe: () async* {
           await for (final item in LogbookReader(
             harness.readSocketPath!,
-          ).subscribe(kinds: kindsTheAirlockReads)) {
+          ).subscribe(kinds: kindsTheFlightDirectorReads)) {
             yield item;
             if (malformedResult != null) continue;
             if (item case Entry(:final kind, :final id)
@@ -1218,7 +1220,7 @@ void main() {
         subscribe: () async* {
           yield malformedAssigned;
           yield* LogbookReader(harness.readSocketPath!)
-              .subscribe(kinds: kindsTheAirlockReads);
+              .subscribe(kinds: kindsTheFlightDirectorReads);
         },
         allowValidFor: Duration.zero,
       ),
@@ -1633,7 +1635,7 @@ void main() {
             harness,
             say: (line) {
               said.add(line);
-              if (line.contains('airlock service: live') &&
+              if (line.contains('flight director: live') &&
                   !caughtUp.isCompleted) {
                 caughtUp.complete();
               }

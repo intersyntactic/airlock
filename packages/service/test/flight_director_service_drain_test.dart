@@ -213,20 +213,24 @@ void main() {
       'disturbing one already answered', () async {
     final drain = StreamController<void>();
     final entryIndex = EntryIndex();
-    final airlock = Airlock(LogbookClient(harness.socketPath));
+    final entryWriter = FlightDirectorEntryWriter(
+      LogbookClient(harness.socketPath),
+    );
 
-    final serviceDone = runAirlockService(
+    final serviceDone = runFlightDirectorService(
       subscribe: () =>
           LogbookReader(harness.readSocketPath!)
-              .subscribe(kinds: kindsTheAirlockReads),
-      airlock: airlock,
+              .subscribe(kinds: kindsTheFlightDirectorReads),
+      writer: entryWriter,
       proposalsEnabled: true,
       entryIndex: entryIndex,
-      writeRefusal: airlock.writeRefusal,
-      writeLogbookEntry: airlock.writeLogbookEntry,
-      writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-      writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-      writeOutcomeExtending: airlock.writeOutcomeExtending,
+      writeRefusal: entryWriter.writeRefusal,
+      writeLogbookEntry: entryWriter.writeLogbookEntry,
+      writeAllowedCallSettingsChoice:
+          entryWriter.writeAllowedCallSettingsChoice,
+      writeRefusedCallSettingsChoice:
+          entryWriter.writeRefusedCallSettingsChoice,
+      writeOutcomeExtending: entryWriter.writeOutcomeExtending,
       say: (_) {},
       agency: testAgency,
       modelDriverOf: (_) => null,
@@ -257,7 +261,8 @@ void main() {
     await drain.close();
     await serviceDone.timeout(
       const Duration(seconds: 2),
-      onTimeout: () => fail('runAirlockService did not exit after draining'),
+      onTimeout: () =>
+          fail('runFlightDirectorService did not exit after draining'),
     );
 
     final (after, _, _) = await _propose(writer, 'after');
@@ -278,7 +283,7 @@ void main() {
     final entryIndex = EntryIndex();
     final retrying = Completer<void>();
     final stop = Completer<void>();
-    final airlock = Airlock(
+    final writer = FlightDirectorEntryWriter(
       _OutcomesFail(LogbookClient(harness.socketPath)),
       // A backoff that never ends: only the stop can end the wait.
       sleep: (_) {
@@ -288,18 +293,18 @@ void main() {
       stopRequested: stop.future,
     );
 
-    final serviceDone = runAirlockService(
+    final serviceDone = runFlightDirectorService(
       subscribe: () =>
           LogbookReader(harness.readSocketPath!)
-              .subscribe(kinds: kindsTheAirlockReads),
-      airlock: airlock,
+              .subscribe(kinds: kindsTheFlightDirectorReads),
+      writer: writer,
       proposalsEnabled: true,
       entryIndex: entryIndex,
-      writeRefusal: airlock.writeRefusal,
-      writeLogbookEntry: airlock.writeLogbookEntry,
-      writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-      writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
-      writeOutcomeExtending: airlock.writeOutcomeExtending,
+      writeRefusal: writer.writeRefusal,
+      writeLogbookEntry: writer.writeLogbookEntry,
+      writeAllowedCallSettingsChoice: writer.writeAllowedCallSettingsChoice,
+      writeRefusedCallSettingsChoice: writer.writeRefusedCallSettingsChoice,
+      writeOutcomeExtending: writer.writeOutcomeExtending,
       say: (_) {},
       agency: testAgency,
       modelDriverOf: (_) => null,
@@ -323,7 +328,8 @@ void main() {
     await expectLater(
       serviceDone.timeout(
         const Duration(seconds: 2),
-        onTimeout: () => fail('runAirlockService did not stop while retrying'),
+        onTimeout: () =>
+            fail('runFlightDirectorService did not stop while retrying'),
       ),
       throwsA(isA<StoppedBeforeTheLogbookAnswered>()),
     );
@@ -334,22 +340,22 @@ void main() {
       'while drainOn\'s default is still open, leaving the service reading '
       'nothing forever instead of exiting for systemd to restart)', () async {
     final entryIndex = EntryIndex();
-    final airlock = Airlock(LogbookClient(harness.socketPath));
+    final writer = FlightDirectorEntryWriter(LogbookClient(harness.socketPath));
     // Never fires: proves the service doesn't need a drain signal to
     // notice its subscription has ended.
     final neverDrains = StreamController<void>();
     addTearDown(neverDrains.close);
 
-    final serviceDone = runAirlockService(
+    final serviceDone = runFlightDirectorService(
       subscribe: () => Stream<Subscribed>.empty(),
-      airlock: airlock,
+      writer: writer,
       proposalsEnabled: true,
       entryIndex: entryIndex,
-      writeRefusal: airlock.writeRefusal,
-      writeLogbookEntry: airlock.writeLogbookEntry,
-      writeOutcomeExtending: airlock.writeOutcomeExtending,
-      writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-      writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+      writeRefusal: writer.writeRefusal,
+      writeLogbookEntry: writer.writeLogbookEntry,
+      writeOutcomeExtending: writer.writeOutcomeExtending,
+      writeAllowedCallSettingsChoice: writer.writeAllowedCallSettingsChoice,
+      writeRefusedCallSettingsChoice: writer.writeRefusedCallSettingsChoice,
       say: (_) {},
       agency: testAgency,
       modelDriverOf: (_) => null,
@@ -365,8 +371,9 @@ void main() {
 
     await serviceDone.timeout(
       const Duration(seconds: 2),
-      onTimeout: () =>
-          fail('runAirlockService did not exit once its subscription ended'),
+      onTimeout: () => fail(
+        'runFlightDirectorService did not exit once its subscription ended',
+      ),
     );
   });
 }

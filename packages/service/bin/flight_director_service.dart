@@ -1,4 +1,4 @@
-/// The airlock as its own service: subscribes to the logbook, builds a
+/// The flight director as its own service: subscribes to the logbook, builds a
 /// [Trajectory] per path from its `event-admitted-to-mission` and
 /// `users-assigned-to-trajectory` entries, and reacts to each `proposed`
 /// entry on a trajectory's own chain.
@@ -41,7 +41,7 @@ Future<void> main() async {
   };
   if (agency == null) {
     stderr.writeln(
-      'airlock service: set AGENCY to the agency this flight director '
+      'flight director: set AGENCY to the agency this flight director '
       'decides for: a lowercase letter, then lowercase letters and digits, '
       'at most ${Agency.maxLength} in all',
     );
@@ -57,7 +57,7 @@ Future<void> main() async {
       logbookReadSocket == null ||
       modelDriverUsers == null) {
     stderr.writeln(
-      'airlock service: set FLIGHT_DIRECTOR_LOGBOOK_SOCKET, '
+      'flight director: set FLIGHT_DIRECTOR_LOGBOOK_SOCKET, '
       'FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET and FLIGHT_DIRECTOR_MODEL_DRIVER_USERS',
     );
     exitCode = 64;
@@ -70,13 +70,13 @@ Future<void> main() async {
     );
   } on FormatException catch (e) {
     stderr.writeln(
-      'airlock service: FLIGHT_DIRECTOR_MODEL_DRIVER_USERS: ${e.message}',
+      'flight director: FLIGHT_DIRECTOR_MODEL_DRIVER_USERS: ${e.message}',
     );
     exitCode = 64;
     return;
   } on FileSystemException catch (e) {
     stderr.writeln(
-      'airlock service: FLIGHT_DIRECTOR_MODEL_DRIVER_USERS: cannot read '
+      'flight director: FLIGHT_DIRECTOR_MODEL_DRIVER_USERS: cannot read '
       '$modelDriverUsers: ${e.message}',
     );
     exitCode = 64;
@@ -92,7 +92,7 @@ Future<void> main() async {
   // write the logbook isn't answering stops retrying. `first` ends the
   // watch, so a second SIGTERM ends the process at once.
   final stopRequested = ProcessSignal.sigterm.watch().first.then((_) {});
-  final airlock = Airlock(
+  final writer = FlightDirectorEntryWriter(
     LogbookClient(logbookSocket),
     stopRequested: stopRequested,
   );
@@ -104,21 +104,21 @@ Future<void> main() async {
     _ => false,
   };
   stderr.writeln(
-    'airlock service: subscribing to $logbookReadSocket '
+    'flight director: subscribing to $logbookReadSocket '
     '(proposals ${proposalsEnabled ? 'enabled' : 'disabled'})',
   );
   try {
-    await runAirlockService(
+    await runFlightDirectorService(
       drainOn: stopRequested.asStream(),
       subscribe: () =>
           LogbookReader(logbookReadSocket)
-              .subscribe(kinds: kindsTheAirlockReads),
-      airlock: airlock,
+              .subscribe(kinds: kindsTheFlightDirectorReads),
+      writer: writer,
       proposalsEnabled: proposalsEnabled,
       entryIndex: entryIndex,
-      writeRefusal: airlock.writeRefusal,
-      writeLogbookEntry: airlock.writeLogbookEntry,
-      writeOutcomeExtending: airlock.writeOutcomeExtending,
+      writeRefusal: writer.writeRefusal,
+      writeLogbookEntry: writer.writeLogbookEntry,
+      writeOutcomeExtending: writer.writeOutcomeExtending,
       say: stderr.writeln,
       onTrajectoryStarted: (trajectory, at, makeup, admission, postEndpoint) =>
           grants.noteTrajectoryStart(
@@ -131,8 +131,8 @@ Future<void> main() async {
       onProgramDriverServing: grants.noteProgramDriverServing,
       onRulesVersion: grants.noteRulesVersion,
       onCallSettingsChosen: grants.noteAllowedCallSettingsChoice,
-      writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-      writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+      writeAllowedCallSettingsChoice: writer.writeAllowedCallSettingsChoice,
+      writeRefusedCallSettingsChoice: writer.writeRefusedCallSettingsChoice,
       agency: agency,
       modelDriverOf: grants.modelDriverOf,
       onRead: grants.onRead,
@@ -150,7 +150,7 @@ Future<void> main() async {
     );
   } on StoppedBeforeTheLogbookAnswered {
     stderr.writeln(
-      'airlock service: stopped while the logbook was not answering a '
+      'flight director: stopped while the logbook was not answering a '
       'write; the next start answers what it left',
     );
   }

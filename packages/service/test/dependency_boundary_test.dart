@@ -7,7 +7,7 @@
 ///
 /// `bin/flight_director_service.dart` is the one place that wires them:
 /// it hands `is_teams_posting`'s `TeamsPostRequests` to
-/// `runAirlockService`'s `webAddressPosts`, which ties only the binary's
+/// `runFlightDirectorService`'s `webAddressPosts`, which ties only the binary's
 /// tag to the connector's.
 library;
 

@@ -27,7 +27,9 @@ final class _SendsNowhere implements SendsToTheLogbook {
     SenderWritableKind kind,
     Uint8List body, {
     ObjectId? previous,
-  }) => throw StateError('nothing should be sent through the airlock here');
+  }) => throw StateError(
+    'nothing should be sent through the flight director here',
+  );
 }
 
 /// Refuses every decision with [refusal], and sends nothing else.
@@ -79,13 +81,13 @@ Future<FlightDirectorRefusalOfUndecidedEntry> _refusalWhenDecisionIsRefused(
   final refused = Completer<FlightDirectorRefusalOfUndecidedEntry>();
   final drain = StreamController<void>();
   final entryIndex = EntryIndex();
-  final service = runAirlockService(
+  final service = runFlightDirectorService(
     subscribe: () async* {
       yield* Stream.fromIterable(backlog);
       yield const CaughtUp(null);
       yield proposal;
     },
-    airlock: Airlock(sends),
+    writer: FlightDirectorEntryWriter(sends),
     proposalsEnabled: true,
     entryIndex: entryIndex,
     writeRefusal: (refusal) async => refused.complete(refusal),
@@ -175,7 +177,7 @@ void main() {
     final drain = StreamController<void>();
     final entryIndex = EntryIndex();
 
-    final service = runAirlockService(
+    final service = runFlightDirectorService(
       subscribe: () async* {
         yield rulesVersion;
         yield admitted;
@@ -184,7 +186,7 @@ void main() {
         yield first;
         yield second;
       },
-      airlock: Airlock(_SendsNowhere()),
+      writer: FlightDirectorEntryWriter(_SendsNowhere()),
       proposalsEnabled: true,
       entryIndex: entryIndex,
       writeRefusal: (refusal) async {

@@ -19,7 +19,7 @@ import 'package:is_trajectory_os_user_vocabulary/is_trajectory_os_user_vocabular
 import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
     show Origin, WebPath;
 
-import 'airlock.dart' show DecisionKept, DecisionWrite, DenyKept;
+import 'flight_director.dart' show DecisionKept, DecisionWrite, DenyKept;
 
 /// Writes what the flight director decided about an action, and how a decision with
 /// no driver's answer ended, to the logbook.
@@ -70,7 +70,7 @@ enum DecisionNotKept {
 /// [suit] is the OS user its programs and file actions run as, which
 /// deciding binds into each allow for that suit's driver.
 final class Trajectory {
-  Trajectory({required this.id, required this._airlock, required this.suit});
+  Trajectory({required this.id, required this._writer, required this.suit});
 
   /// Names this trajectory in every entry written for it.
   final TrajectoryId id;
@@ -79,7 +79,7 @@ final class Trajectory {
   /// path, kept for the path's life.
   final Suit suit;
 
-  final DecidesActionsAndWritesToTheLogbook _airlock;
+  final DecidesActionsAndWritesToTheLogbook _writer;
   final _decisions = StreamController<FlightDirectorDecisionOnAction>.broadcast(
     sync: true,
   );
@@ -105,10 +105,10 @@ final class Trajectory {
   /// Returns what the logbook made of [decided]; when it refused it,
   /// nothing more is written.
   Future<DecisionWrite> consider(FlightDirectorDecisionOnAction decided) async {
-    final written = await _airlock.writeDecision(decided);
+    final written = await _writer.writeDecision(decided);
     if (written is DecisionKept) _decisions.add(decided);
     if (written case final DenyKept denied) {
-      if (await _airlock.answerDeny(denied) case final result?) {
+      if (await _writer.answerDeny(denied) case final result?) {
         _results.add((decision: decided, result: result));
       }
     }

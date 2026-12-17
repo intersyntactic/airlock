@@ -37,7 +37,7 @@ final _startingModel = ModelAndSignIn(
 final _rulesEntry = fakeEntryId(Uint8List.fromList([9, 9, 9]));
 
 /// A [GrantsReaches] that has read [_trajectory]'s admission, with
-/// [makeup] and [postEndpoint], as `runAirlockService`'s
+/// [makeup] and [postEndpoint], as `runFlightDirectorService`'s
 /// `onTrajectoryStarted` notes it, and [version] when given, as
 /// `onRulesVersion` notes it.
 GrantsReaches _grants({

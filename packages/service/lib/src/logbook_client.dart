@@ -76,7 +76,7 @@ final class LogbookRefused implements Exception {
       RefusalWithoutDetail.driverLine => RefusalReach.theseBytes,
       RefusalWithoutDetail.notYet ||
       RefusalWithoutDetail.takingDriverProcessAlive => RefusalReach.tooEarly,
-      // Refusals of kinds the airlock never sends: a take, and a
+      // Refusals of kinds the flight director never sends: a take, and a
       // driver-version-expected.
       RefusalWithoutDetail.expired ||
       RefusalWithoutDetail.takeBody ||
@@ -157,7 +157,7 @@ final class LogbookNotTip implements Exception {
   String toString() => 'LogbookNotTip: $previous is no longer the tip';
 }
 
-/// Sends one entry to `is_logbook`'s one writer: what [Airlock] reaches
+/// Sends one entry to `is_logbook`'s one writer: what [FlightDirectorEntryWriter] reaches
 /// for, so a test can fake a transient failure without a real logbook.
 /// [LogbookClient] is the real one.
 abstract interface class SendsToTheLogbook {

@@ -85,11 +85,12 @@ import 'trajectory.dart';
 /// the entries that follow to `is_logbook`'s one writer, over a
 /// [LogbookClient].
 ///
-/// Deciding itself is `is_airlock_api`'s own [ProposalToDecide.decided],
-/// called before a [Trajectory] is ever reached (see `runAirlockService`'s
+/// Deciding itself is is_flight_director_deciding's [ProposalToDecide.decided],
+/// called before a [Trajectory] is ever reached (see `runFlightDirectorService`'s
 /// own `consider`): this type only ever writes what was already decided,
 /// and how a decision no driver answered ended.
-final class Airlock implements DecidesActionsAndWritesToTheLogbook {
+final class FlightDirectorEntryWriter
+    implements DecidesActionsAndWritesToTheLogbook {
   /// [sleep] is what each write waits on between retries of a failed
   /// write, the real clock by default — passed in so a test can make it
   /// return at once instead of actually waiting out a backoff.
@@ -97,10 +98,13 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// [stopRequested] completes when the service is asked to stop. A write
   /// the logbook is not answering then stops retrying and throws
   /// [StoppedBeforeTheLogbookAnswered], which leaves it as a crash would.
-  /// Pass the same signal [runAirlockService] drains on. Null means
+  /// Pass the same signal [runFlightDirectorService] drains on. Null means
   /// nothing stops the retries.
-  Airlock(this._logbook, {this._sleep = _delay, Future<void>? stopRequested})
-    : _stopRequested = stopRequested {
+  FlightDirectorEntryWriter(
+    this._logbook, {
+    this._sleep = _delay,
+    Future<void>? stopRequested,
+  }) : _stopRequested = stopRequested {
     stopRequested?.then((_) => _stopSeen = true);
   }
 
@@ -316,7 +320,7 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   }
 
   /// Writes [line] under [skippedMalformedEntryKind], for a historical
-  /// entry [runAirlockService] skipped rather than crash-looping on: same
+  /// entry [runFlightDirectorService] skipped rather than crash-looping on: same
   /// "nothing checks it as it runs, a person reads it" pattern as
   /// [FlightDirectorDecisionOnAction]'s own kind.
   Future<void> writeLogbookEntry(String line) async {
@@ -352,14 +356,14 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   }
 }
 
-/// What [Airlock.writeDecision] made of a decision: kept as an entry, or
+/// What [FlightDirectorEntryWriter.writeDecision] made of a decision: kept as an entry, or
 /// refused for good.
 sealed class DecisionWrite {
   const DecisionWrite();
 }
 
 /// A [decision] the logbook kept as [entry], which its answer extends.
-/// Only [Airlock.writeDecision] makes one, so the two always belong
+/// Only [FlightDirectorEntryWriter.writeDecision] makes one, so the two always belong
 /// together.
 sealed class DecisionKept extends DecisionWrite {
   const DecisionKept._(this.decision, this.entry);
@@ -375,7 +379,7 @@ final class AllowKept extends DecisionKept {
   final Allow<Object> allow;
 }
 
-/// A kept [deny], which [Airlock.answerDeny] answers.
+/// A kept [deny], which [FlightDirectorEntryWriter.answerDeny] answers.
 final class DenyKept extends DecisionKept {
   const DenyKept._(super.decision, super.entry, this.deny) : super._();
 
@@ -389,7 +393,7 @@ final class DecisionRefused extends DecisionWrite {
   final DecisionNotKept reason;
 }
 
-/// Thrown by an [Airlock] write that was waiting to retry when a stop was
+/// Thrown by a [FlightDirectorEntryWriter] write that was waiting to retry when a stop was
 /// requested. The write may or may not have landed. A restart reads the
 /// logbook and answers whatever it left unanswered.
 final class StoppedBeforeTheLogbookAnswered implements Exception {
@@ -401,7 +405,7 @@ final class StoppedBeforeTheLogbookAnswered implements Exception {
       'was waiting to retry';
 }
 
-/// A historical entry [runAirlockService] skipped instead of crashing on,
+/// A historical entry [runFlightDirectorService] skipped instead of crashing on,
 /// so systemd's restart-and-replay does not die on the same entry forever.
 final skippedMalformedEntryKind = Kind.parse('skipped-malformed-entry')!;
 
@@ -508,7 +512,7 @@ String _whyDenied(Uint8List body) {
   } on FormatException {
     // Unreadable past its head; the head alone says it was denied.
   }
-  return 'the airlock denied it';
+  return 'the flight director denied it';
 }
 
 /// A trajectory's makeup, its given tools unchecked: the flight director
@@ -537,12 +541,12 @@ final _servingKind = Kind.driverProcessServing;
 final _modelRequestKind = ModelRequestFromPieces.kind;
 final _modelRequestPieceKind = ModelRequestPiece.kind;
 
-/// Every kind the airlock reads from the logbook. Pass to
-/// [LogbookReader.subscribe]'s `kinds` so the airlock asks for exactly
+/// Every kind the flight director reads from the logbook. Pass to
+/// [LogbookReader.subscribe]'s `kinds` so the flight director asks for exactly
 /// what it uses, instead of `*`: once the logbook's read socket grants by
 /// kind, a reader that still asked for everything would be refused outright
 /// rather than just denied the kinds it has no grant for.
-final kindsTheAirlockReads = {
+final kindsTheFlightDirectorReads = {
   _admittedKind,
   _rulesVersionKind,
   _assignedKind,
@@ -559,7 +563,7 @@ final kindsTheAirlockReads = {
   _modelRequestPieceKind,
 };
 
-/// Merged into [runAirlockService]'s subscription to mean "stop here":
+/// Merged into [runFlightDirectorService]'s subscription to mean "stop here":
 /// its own type, never mistaken for a real [Subscribed] item.
 final class _Drain {
   const _Drain();
@@ -589,7 +593,7 @@ Duration _untilPast(DateTime validUntil, DateTime now) {
 
 /// [a] and [b], interleaved as each fires — but, unlike [StreamGroup.merge],
 /// ending as soon as either one does, the same as a bare `await for` over
-/// [a] alone would. [runAirlockService] relies on this: [a] (the logbook
+/// [a] alone would. [runFlightDirectorService] relies on this: [a] (the logbook
 /// subscription) ending cleanly must end the merged stream too, so the
 /// process exits and systemd restarts it, rather than being left open and
 /// reading nothing forever.
@@ -613,7 +617,7 @@ Stream<T> _mergeUntilFirstEnds<T>(Stream<T> a, Stream<T> b) {
 }
 
 /// [ProcessSignal.sigterm.watch] itself, watched lazily on [listen] rather
-/// than eagerly here, so [runAirlockService]'s default for [drainOn] can
+/// than eagerly here, so [runFlightDirectorService]'s default for [drainOn] can
 /// be this type's own compile-time constant instead of a stream only
 /// built when something actually subscribes to it.
 final class _WatchesProcessSigterm extends Stream<void> {
@@ -643,7 +647,7 @@ final class _WatchesProcessSigterm extends Stream<void> {
 /// proposal's wire identity ([Trajectory.consider]'s `proposed`, and the
 /// `proposed` field [readOutcomeOfProposedAction] reads back) is
 /// [EntryId.parse] of that same [Entry.id]'s hex, since [EntryId] is
-/// is_airlock_api's own type, not is_logbook's — equal in value, never in
+/// is_node_vocabulary's type, not is_logbook's — equal in value, never in
 /// type.
 
 /// [body] read as a [FlightDirectorAllowedCallSettingsChoice]; null when it is
@@ -675,7 +679,7 @@ FlightDirectorRefusedCallSettingsChoice? _decodeRefusedCallSettingsChoice(
 }
 
 /// One `proposed` entry, held from the backlog until it is known whether
-/// [runAirlockService] already answered it in an earlier run.
+/// [runFlightDirectorService] already answered it in an earlier run.
 final class _Buffered {
   const _Buffered({
     required this.id,
@@ -697,14 +701,12 @@ final class _Buffered {
   final TrajectoryId trajectory;
 }
 
-/// Runs the airlock until [subscribe]'s stream ends, which it never
+/// Runs the flight director until [subscribe]'s stream ends, which it never
 /// should: the caller treats a return as the logbook going away.
 ///
-/// "The airlock has no door of its own" (lib/src/proposal.dart, 0.7.1): a
-/// loop never reaches this service directly. It only ever follows the
-/// logbook — this function is [Airlock] running itself as the logbook's
-/// own subscriber, never the other way round; nothing subscribes to the
-/// airlock.
+/// A loop never reaches this service directly: the flight director has no
+/// door of its own. It only follows the logbook as one of its subscribers,
+/// and nothing subscribes to the flight director.
 ///
 /// A trajectory is built once it has both its rules (from
 /// `event-admitted-to-mission`) and its suit (from
@@ -727,7 +729,7 @@ final class _Buffered {
 /// with nothing after the decision yet, which it answers rather than
 /// decides again.
 ///
-/// The airlock carries out nothing itself. A deny is answered at once. An
+/// The flight director carries out nothing itself. A deny is answered at once. An
 /// allow is left on the logbook for its driver to take; one no driver takes
 /// is answered [allowExpired] once its `validUntil` has passed, which a
 /// restart arms again from the decision it reads back. A due expiry is one
@@ -755,7 +757,7 @@ final class _Buffered {
 /// [proposalsEnabled] is a hard gate on proposals: until the logbook
 /// enforces that a trajectory's chain takes entries only from its own loop
 /// user, any loop user could write a `proposed` entry onto any trajectory's
-/// chain, and the airlock would act on it as that trajectory's own. While
+/// chain, and the flight director would act on it as that trajectory's own. While
 /// it is false, every `proposed` entry is ignored outright — not buffered,
 /// not considered, not counted as answered — and only `rules`/`suit`
 /// bookkeeping from `admitted`/`assigned` still runs. Flip it only once
@@ -768,10 +770,10 @@ final class _Buffered {
 /// Returns once [drainOn] fires and the entry in hand is finished, or once
 /// the subscription ends, cancelling every expiry still waiting. Throws [StoppedBeforeTheLogbookAnswered] when the
 /// entry in hand was waiting on a write the logbook wasn't answering and
-/// the [Airlock] given the same stop signal gave up on it.
-Future<void> runAirlockService({
+/// the [FlightDirectorEntryWriter] given the same stop signal gave up on it.
+Future<void> runFlightDirectorService({
   required Stream<Subscribed> Function() subscribe,
-  required DecidesActionsAndWritesToTheLogbook airlock,
+  required DecidesActionsAndWritesToTheLogbook writer,
   required bool proposalsEnabled,
   required EntryIndex entryIndex,
   required Future<void> Function(FlightDirectorRefusalOfUndecidedEntry refusal)
@@ -866,7 +868,7 @@ Future<void> runAirlockService({
   final decidedUnanswered = <EntryId, _OpenDecision>{};
 
   // Proposals whose allow a driver took: the driver answers each, so the
-  // airlock never expires one.
+  // flight director never expires one.
   final taken = <EntryId>{};
 
   // Expiries that have come due, merged into this loop beside the
@@ -1067,7 +1069,7 @@ Future<void> runAirlockService({
     final makeup = rulesOf[id];
     final suit = suitOf[id];
     if (makeup == null || suit == null) return null;
-    return trajectories[id] = Trajectory(id: id, airlock: airlock, suit: suit);
+    return trajectories[id] = Trajectory(id: id, writer: writer, suit: suit);
   }
 
   Future<void> consider(_Buffered entry) async {
@@ -1314,7 +1316,7 @@ Future<void> runAirlockService({
   try {
     await for (final raw in merged) {
       if (raw is _Drain) {
-        say('airlock service: draining (stop signal received)');
+        say('flight director: draining (stop signal received)');
         break;
       }
       if (raw is _ExpiryDue) {
@@ -1349,7 +1351,7 @@ Future<void> runAirlockService({
       switch (item) {
         case CaughtUp():
           caughtUp = true;
-          say('airlock service: live');
+          say('flight director: live');
           for (final (:entry, :choice, :trajectory) in bufferedChoices) {
             if (judgedChoices.contains(entry)) {
               say('${entry.hex}: already judged, skipping');
@@ -1461,7 +1463,7 @@ Future<void> runAirlockService({
               version: final version,
               table: final table,
             ):
-              say('airlock service: rules version ${version.hex} in force');
+              say('flight director: rules version ${version.hex} in force');
               currentRulesVersion = RulesVersion(version, table);
               onRulesVersion?.call(currentRulesVersion);
             case UnreadableForTrajectoryFollowers<TrajectoryMakeup, RulesTable>(
@@ -1670,7 +1672,7 @@ Future<void> runAirlockService({
           final allowed = _decodeAllowedCallSettingsChoice(body);
           if (allowed == null) {
             final line =
-                '${id.hex}: not an airlock-allowed-call-settings-choice entry';
+                '${id.hex}: not a flight-director-allowed-call-settings-choice entry';
             say(line);
             await writeLogbookEntry(line);
             break;
@@ -1686,7 +1688,7 @@ Future<void> runAirlockService({
           final refused = _decodeRefusedCallSettingsChoice(body);
           if (refused == null) {
             final line =
-                '${id.hex}: not an airlock-refused-call-settings-choice entry';
+                '${id.hex}: not a flight-director-refused-call-settings-choice entry';
             say(line);
             await writeLogbookEntry(line);
             break;

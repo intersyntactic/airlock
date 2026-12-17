@@ -30,7 +30,7 @@ final class _RecordsSends implements SendsToTheLogbook {
 }
 
 /// A backlog holding one trajectory, a read proposed on it, and the
-/// airlock's decision on that read with nothing after it: by default an
+/// flight director's decision on that read with nothing after it: by default an
 /// allow whose `validUntil` has passed, what a restart reads when it
 /// stopped before the allow's expiry. With [taken], a driver's take
 /// extends the allow. A [ruling] that refuses makes it a deny instead.
@@ -96,23 +96,23 @@ _runOver(
   Duration settle = const Duration(milliseconds: 200),
 }) async {
   final sends = _RecordsSends();
-  final airlock = Airlock(sends);
+  final writer = FlightDirectorEntryWriter(sends);
   final said = <String>[];
   final drain = StreamController<void>();
-  final service = runAirlockService(
+  final service = runFlightDirectorService(
     subscribe: () async* {
       yield* Stream.fromIterable(backlog);
       yield const CaughtUp(null);
       await Completer<void>().future;
     },
-    airlock: airlock,
+    writer: writer,
     proposalsEnabled: proposalsEnabled,
     entryIndex: EntryIndex(),
-    writeRefusal: airlock.writeRefusal,
-    writeLogbookEntry: airlock.writeLogbookEntry,
-    writeOutcomeExtending: airlock.writeOutcomeExtending,
-    writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-    writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+    writeRefusal: writer.writeRefusal,
+    writeLogbookEntry: writer.writeLogbookEntry,
+    writeOutcomeExtending: writer.writeOutcomeExtending,
+    writeAllowedCallSettingsChoice: writer.writeAllowedCallSettingsChoice,
+    writeRefusedCallSettingsChoice: writer.writeRefusedCallSettingsChoice,
     say: said.add,
     agency: testAgency,
     modelDriverOf: (_) => null,

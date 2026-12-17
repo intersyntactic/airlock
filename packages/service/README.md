@@ -1,86 +1,90 @@
-# is_airlock
+# is_flight_director_service
 
-The airlock: it follows the logbook, decides each action an agent loop
-proposes under `is_airlock_api` and the rules in force, and writes the
-decision back to `is_logbook`'s one writer over a
+The flight director: it follows the logbook, decides each action an agent
+loop proposes under the rules in force and the trajectory's own makeup, and
+writes the decision back to `is_logbook`'s one writer over a
 [`LogbookClient`](lib/src/logbook_client.dart). It carries out nothing
 itself.
+
+How it decides is `is_flight_director_deciding` (`packages/deciding`), and
+the entries it writes are `is_flight_director_entries` (`packages/entries`,
+published). This package is the service around them: what it reads from the
+logbook, the rulings it hands deciding, and the writes.
 
 ## How an allowed action reaches a driver
 
 A decision is its own chain, attached to the proposal it decides.
 
-- A **deny** is answered at once: the airlock writes `NothingRan` with
-  the deny's reason, extending the decision, so the loop waiting on the
-  proposal hears why.
-- An **allow** names the driver that may run it and a `validUntil`. That
-  driver takes it from the logbook with a `take` entry extending the
-  decision, carries it out, and writes the outcome itself.
-- An allow **no driver takes** is answered `NothingRan` by the airlock
-  once its `validUntil` has passed, so the model hears that nothing ran
-  and may propose it again. The logbook refuses that answer as `not-yet`
-  until its own clock is past `validUntil`, and accepts a take until
-  then, so the airlock writes it strictly after `validUntil` and again
-  after each `not-yet`. Whichever of the take and the expiry lands first
-  holds the chain.
-- On a restart the airlock reads its decisions back. A deny with nothing
-  after it is answered; an allow with nothing after it is expired from
-  its own `validUntil`; a taken allow is its driver's to finish.
+- A **deny** is answered at once: the flight director writes `NothingRan`
+  with the deny's reason, extending the decision, so the loop waiting on
+  the proposal hears why.
+- An **allow** names the driver that may carry it out and a `validUntil`.
+  A file or program allow goes to the driver user of the trajectory's suit,
+  named for the flight director's agency. That driver takes it from the
+  logbook with a `take` entry extending the decision, carries it out, and
+  writes the outcome itself.
+- An allow **no driver takes** is answered `NothingRan` by the flight
+  director once its `validUntil` has passed, so the model hears that
+  nothing ran and may propose it again. The logbook refuses that answer as
+  `not-yet` until its own clock is past `validUntil`, and accepts a take
+  until then, so the flight director writes it strictly after `validUntil`
+  and again after each `not-yet`. Whichever of the take and the expiry
+  lands first holds the chain.
+- On a restart the flight director reads its decisions back. A deny with
+  nothing after it is answered; an allow with nothing after it is expired
+  from its own `validUntil`; a taken allow is its driver's to finish.
 
-What the rules allow is the caller's to say, one ruling per kind of
-reach, handed to `runAirlockService`; see `bin/flight_director_service.dart` for
-the rulings the service uses.
+What the rules allow is the caller's to say, one ruling per kind of action,
+handed to `runFlightDirectorService`; `GrantsReaches` in
+[`decide_reach.dart`](lib/src/decide_reach.dart) holds the rulings the
+service uses.
 
-## What the airlock does not do
+## What it reads
 
-Nor does this package hold the logbook itself: `is_logbook`'s one writer
-does, for every sender, and this is one of its senders. Sending a prompt
-to a model is not the airlock's job either: the agent loop writes each
-turn to the logbook itself, and a model call's bytes are written by
-whatever sends them, not by this package.
+Each trajectory is built from the docking station's
+`event-admitted-to-mission` entry, which carries its makeup and where its
+posts go, and the deck chief's `users-assigned-to-trajectory`, which
+assigns a suit to the programs started for it. A proposal that arrives
+before both is held until they do, or refused once the trajectory closes.
 
-It does not witness arrivals: an incoming
-event is written to the logbook by whoever puts it there — `teams_module`,
-once events went on the bus — not by the airlock. A tool's effect is the
-airlock's whole concern.
+- A **run** is started from the folder its suit's program driver says it
+  serves from, in that driver's `driver-process-serving` entry. Another
+  agency's program driver is ignored.
+- A **model call** is checked against the `model-request` and
+  `model-request-piece` entries read from the call's own trajectory's chain,
+  and no other.
+- A **post** is drawn by the writer for its endpoint's kind:
+  `is_teams_posting`'s for a Teams endpoint. An endpoint no writer claims
+  is denied.
+- A **call-settings choice** is judged against the newest rules version,
+  for the trajectory its event was admitted onto (named by the delivery
+  entry and the event's position in it).
 
 ## Sending to the logbook
 
-Every entry this package sends goes through
-[`LogbookClient.send`](lib/src/logbook_client.dart), one entry at a
-time, over `is_logbook_client`'s own `LogbookWriter` — the one reviewed
-client, not a hand-rolled copy of its wire protocol. Most entries start
-their own chain (`previous` null): a decision is its own, standalone
-fact. A result extends the decision it follows, which `send`'s
-`previous` is for; only the agent loop appends to a trajectory's own
-chain.
+Every entry goes through [`LogbookClient.send`](lib/src/logbook_client.dart),
+one entry at a time, over `is_logbook_client`'s `LogbookWriter`. Most
+entries start their own chain (`previous` null): a decision is its own fact.
+An outcome extends the decision it follows, which `send`'s `previous` is
+for; only the agent loop appends to a trajectory's own chain.
 
 `send` returns the written entry's `ObjectId`, or throws:
 
-- `LogbookRefused` — the writer refused outright (a kind this process
-  isn't listed for, chain bookkeeping failing, a malformed request).
-  Nothing was added; safe to retry once whatever `why` names is fixed.
-- `LogbookFailed` — the entry went in, but the writer isn't sure its
-  object did, or there was no telling what happened at all. Sending the
-  same fact again would risk writing it twice.
+- `LogbookRefused`: the writer refused outright. Nothing was added. Its
+  `reach` says whether the refusal is about this entry alone or would
+  refuse every write like it, which stops the service.
+- `LogbookFailed`: there is no telling whether the entry went in. A
+  decision or outcome is sent again with backoff, since the same bytes sent
+  again are kept once.
 
-Never an id on a failure: a caller that cannot tell the two apart could
-go on as though something had been written when nothing was, or send it
-again when it already had.
+## Running it
 
-## Running the airlock as its own service
-
-`bin/flight_director_service.dart` runs the airlock as a logbook subscriber:
-building one [`Trajectory`](lib/src/trajectory.dart) per path from its
-`event-admitted-to-mission` and `users-assigned-to-trajectory` entries,
-and reacting to each `action-proposed-by-agent-loop` entry on a
-trajectory's own chain by deciding it and writing the decision to the
-logbook.
-
-"The airlock has no door of its own": there is no listener here for a
-loop to dial. A loop only ever proposes through the logbook.
+`bin/flight_director_service.dart` runs the flight director as a logbook
+subscriber. There is no listener here for a loop to dial: a loop only
+proposes through the logbook.
 
 ```
+AGENCY=hart \
 FLIGHT_DIRECTOR_LOGBOOK_SOCKET=/run/intersyntactic-logbook/writer.sock \
 FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET=/run/intersyntactic-logbook/reader.sock \
 FLIGHT_DIRECTOR_MODEL_DRIVER_USERS=/etc/flight-director/model-driver-users.json \
@@ -88,20 +92,13 @@ FLIGHT_DIRECTOR_PROPOSALS_ENABLED=1 \
   dart run bin/flight_director_service.dart
 ```
 
-`bin/flight_director_service.dart`'s doc comment says what each variable holds.
-The logbook's read grant for the airlock's user must include every kind
-`kindsTheAirlockReads` names (`dart run bin/subscribed_kinds.dart` prints
-them), among them its own `airlock-decision-on-action` entries and the
-drivers' `take` entries, which a restart reads back.
+`bin/flight_director_service.dart`'s doc comment says what each variable
+holds; a missing or invalid `AGENCY` exits 64. The logbook's read grant for
+the flight director's user must include every kind
+`kindsTheFlightDirectorReads` names (`dart run bin/subscribed_kinds.dart`
+prints them), among them its own `flight-director-decision-on-action`
+entries and the drivers' `take` entries, which a restart reads back.
 
-This binary holds no logbook of its own, so it needs no code hash and
-nothing from a compiled-build story of its own — that concern belongs
-entirely to the writer service's own build. `SIGTERM`/`SIGINT` stop it
-accepting new proposals once the current one finishes.
+`SIGTERM` stops it taking new entries once the one in hand is finished.
 
-## Pin
-
-`is_airlock_api`, `is_effects`, `is_flight_rules`, `is_logbook` and
-`is_logbook_client` are all hosted on pub.dev. `is_teams_module` is
-git-pinned — see `pubspec.yaml`. `publish_to: none` until Nick says go;
-nothing here has asked for that yet.
+`publish_to: none`: the service is deployed from a tag, never published.
