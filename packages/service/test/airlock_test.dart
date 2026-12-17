@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:checked_json/checked_json.dart' show JsonObject;
-import 'package:is_airlock/is_airlock.dart';
+import 'package:is_flight_director_service/is_flight_director_service.dart';
 import 'package:is_content_id/is_content_id.dart' show ObjectId;
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart';
 import 'package:is_logbook_client/is_logbook_client.dart'

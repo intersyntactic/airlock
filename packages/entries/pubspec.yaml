@@ -1,0 +1,37 @@
+name: is_flight_director_entries
+description: >-
+  The logbook entries only the flight director writes: its decision on each
+  proposed action and its rulings on call settings, with the reader a driver
+  takes its allows through and the writer a driver's tests build them with.
+version: 0.1.0
+repository: https://github.com/intersyntactic/airlock
+
+environment:
+  sdk: ^3.14.0
+
+dependencies:
+  checked_json: ^0.7.5
+  is_action_vocabulary: ^0.1.0
+  is_agent_loop_entries: ^0.1.0
+  is_content_id: ^0.2.1
+  is_conversation_vocabulary: ^0.13.0
+  is_driver_unit_take_loop: ^0.6.0
+  is_file_request_vocabulary: ^0.7.1
+  is_flight_rules: ^0.28.0
+  is_logbook_vocabulary: ^0.11.0
+  is_model_vocabulary: ^0.8.0
+  is_node_vocabulary: ^0.1.0
+  is_outcome_vocabulary: ^0.5.0
+  is_pool_user_vocabulary: ^0.2.0
+  is_program_request_vocabulary: ^0.6.0
+  is_relative_path_vocabulary: ^0.2.2
+  is_sign_in_vocabulary: ^0.1.4
+  is_web_request_vocabulary: ^0.12.0
+
+dev_dependencies:
+  analyzer: ^14.7.0
+  is_web_address_vocabulary: ^0.4.0
+  lints: ^6.1.0
+  test: ^1.25.0
+
+

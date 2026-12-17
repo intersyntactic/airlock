@@ -32,7 +32,7 @@ typedef CallChoiceDecision = ({
 /// start is the trajectory's own makeup, checked against
 /// [TrajectoryMakeup.allowsProgram].
 ///
-/// Held in lib/, not bin/airlock_service.dart, so a test can reach it
+/// Held in lib/, not bin/flight_director_service.dart, so a test can reach it
 /// directly rather than only through the whole service.
 ///
 /// [noteTrajectoryStart] is called once per trajectory, when its own
@@ -45,8 +45,8 @@ typedef CallChoiceDecision = ({
 final class GrantsReaches {
   /// [modelDriversBySignIn] is deployment data: which model driver, by its
   /// own process's OS user, a model call's sign-in goes out through —
-  /// [modelDriverOf]'s whole answer, read by `bin/airlock_service.dart`
-  /// from `AIRLOCK_MODEL_DRIVER_SOCKETS`.
+  /// [modelDriverOf]'s whole answer, read by `bin/flight_director_service.dart`
+  /// from `FLIGHT_DIRECTOR_MODEL_DRIVER_USERS`.
   GrantsReaches({this._modelDriversBySignIn = const {}});
 
   final Map<ModelSignInName, ModelDriver> _modelDriversBySignIn;

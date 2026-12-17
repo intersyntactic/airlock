@@ -743,7 +743,7 @@ final class _Buffered {
 /// it is false, every `proposed` entry is ignored outright — not buffered,
 /// not considered, not counted as answered — and only `rules`/`suit`
 /// bookkeeping from `admitted`/`assigned` still runs. Flip it only once
-/// chain ownership is confirmed live (`AIRLOCK_PROPOSALS_ENABLED`).
+/// chain ownership is confirmed live (`FLIGHT_DIRECTOR_PROPOSALS_ENABLED`).
 ///
 /// An allow is valid for [allowValidFor] from the time [now] gives when it
 /// is decided. [startTimer] starts what an expiry waits on, until its

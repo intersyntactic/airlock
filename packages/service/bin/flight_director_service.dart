@@ -3,19 +3,17 @@
 /// `users-assigned-to-trajectory` entries, and reacts to each `proposed`
 /// entry on a trajectory's own chain.
 ///
-/// "The airlock has no door of its own" (is_airlock_api 0.7.1): there is no
-/// listener here for a loop to dial. A loop only ever proposes through the
-/// logbook.
+/// There is no listener here for a loop to dial: a loop only ever proposes
+/// through the logbook.
 ///
 /// Environment:
-///   AIRLOCK_LOGBOOK_SOCKET      the writer service's Unix socket
-///   AIRLOCK_LOGBOOK_READ_SOCKET the writer service's read/subscribe
+///   FLIGHT_DIRECTOR_LOGBOOK_SOCKET      the writer service's Unix socket
+///   FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET the writer service's read/subscribe
 ///                               socket
-///   AIRLOCK_MODEL_DRIVER_SOCKETS a JSON object's path, sign-in name ->
-///     `{"socket": ..., "user": ...}` — read only for its `user` field,
-///     each sign-in's model driver identity (`GrantsReaches.modelDriverOf`),
-///     never dialed: the airlock calls no driver's socket itself.
-///   AIRLOCK_PROPOSALS_ENABLED   `1` or `true` once it is confirmed that
+///   FLIGHT_DIRECTOR_MODEL_DRIVER_USERS a JSON object's path, sign-in name ->
+///     the OS user that sign-in's model driver runs as: each sign-in's
+///     model driver identity (`GrantsReaches.modelDriverOf`).
+///   FLIGHT_DIRECTOR_PROPOSALS_ENABLED   `1` or `true` once it is confirmed that
 ///                               the logbook enforces that a trajectory's
 ///                               chain takes entries only from its own loop
 ///                               user; unset or anything else means no
@@ -25,21 +23,22 @@ library;
 
 import 'dart:io';
 
-import 'package:is_airlock/is_airlock.dart';
+import 'package:is_flight_director_service/is_flight_director_service.dart';
 import 'package:is_logbook_client/is_logbook_client.dart' show LogbookReader;
 import 'package:is_teams_module/is_teams_module.dart' show TeamsReplyRequests;
 
 Future<void> main() async {
-  final logbookSocket = Platform.environment['AIRLOCK_LOGBOOK_SOCKET'];
-  final logbookReadSocket = Platform.environment['AIRLOCK_LOGBOOK_READ_SOCKET'];
-  final modelDriverSockets =
-      Platform.environment['AIRLOCK_MODEL_DRIVER_SOCKETS'];
+  final logbookSocket = Platform.environment['FLIGHT_DIRECTOR_LOGBOOK_SOCKET'];
+  final logbookReadSocket =
+      Platform.environment['FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET'];
+  final modelDriverUsers =
+      Platform.environment['FLIGHT_DIRECTOR_MODEL_DRIVER_USERS'];
   if (logbookSocket == null ||
       logbookReadSocket == null ||
-      modelDriverSockets == null) {
+      modelDriverUsers == null) {
     stderr.writeln(
-      'airlock service: set AIRLOCK_LOGBOOK_SOCKET, '
-      'AIRLOCK_LOGBOOK_READ_SOCKET and AIRLOCK_MODEL_DRIVER_SOCKETS',
+      'airlock service: set FLIGHT_DIRECTOR_LOGBOOK_SOCKET, '
+      'FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET and FLIGHT_DIRECTOR_MODEL_DRIVER_USERS',
     );
     exitCode = 64;
     return;
@@ -47,18 +46,18 @@ Future<void> main() async {
   final Map<ModelSignInName, ModelDriver> modelDriversByName;
   try {
     modelDriversByName = modelDriversNamedBySignIn(
-      File(modelDriverSockets).readAsStringSync(),
+      File(modelDriverUsers).readAsStringSync(),
     );
   } on FormatException catch (e) {
     stderr.writeln(
-      'airlock service: AIRLOCK_MODEL_DRIVER_SOCKETS: ${e.message}',
+      'airlock service: FLIGHT_DIRECTOR_MODEL_DRIVER_USERS: ${e.message}',
     );
     exitCode = 64;
     return;
   } on FileSystemException catch (e) {
     stderr.writeln(
-      'airlock service: AIRLOCK_MODEL_DRIVER_SOCKETS: cannot read '
-      '$modelDriverSockets: ${e.message}',
+      'airlock service: FLIGHT_DIRECTOR_MODEL_DRIVER_USERS: cannot read '
+      '$modelDriverUsers: ${e.message}',
     );
     exitCode = 64;
     return;
@@ -77,7 +76,7 @@ Future<void> main() async {
 
   final proposalsEnabled = switch (
   // wire-ok: an environment variable, a boundary string
-  Platform.environment['AIRLOCK_PROPOSALS_ENABLED']?.toLowerCase()) {
+  Platform.environment['FLIGHT_DIRECTOR_PROPOSALS_ENABLED']?.toLowerCase()) {
     '1' || 'true' => true,
     _ => false,
   };

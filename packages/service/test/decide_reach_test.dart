@@ -1,9 +1,9 @@
-// [GrantsReaches] is what bin/airlock_service.dart rules with in production:
+// [GrantsReaches] is what bin/flight_director_service.dart rules with in production:
 // these tests call its per-kind rulings directly, under real rules tables,
 // rather than a fake that grants everything.
 import 'dart:typed_data';
 
-import 'package:is_airlock/is_airlock.dart';
+import 'package:is_flight_director_service/is_flight_director_service.dart';
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
     show RepliesUnderWebAddress, ReplyContent, ReplyEndpoint, ReplyText;
 import 'package:is_shapes/is_shapes.dart'

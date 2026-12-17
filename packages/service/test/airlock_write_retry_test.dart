@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:is_airlock/is_airlock.dart';
+import 'package:is_flight_director_service/is_flight_director_service.dart';
 import 'package:is_content_id/is_content_id.dart' show ObjectId;
 import 'package:is_logbook_format/is_logbook_format.dart'
     show

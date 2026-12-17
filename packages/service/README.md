@@ -28,7 +28,7 @@ A decision is its own chain, attached to the proposal it decides.
   its own `validUntil`; a taken allow is its driver's to finish.
 
 What the rules allow is the caller's to say, one ruling per kind of
-reach, handed to `runAirlockService`; see `bin/airlock_service.dart` for
+reach, handed to `runAirlockService`; see `bin/flight_director_service.dart` for
 the rulings the service uses.
 
 ## What the airlock does not do
@@ -39,12 +39,10 @@ to a model is not the airlock's job either: the agent loop writes each
 turn to the logbook itself, and a model call's bytes are written by
 whatever sends them, not by this package.
 
-It no longer witnesses arrivals (Nick's ruling, 16 Nov): an incoming
+It does not witness arrivals: an incoming
 event is written to the logbook by whoever puts it there — `teams_module`,
 once events went on the bus — not by the airlock. A tool's effect is the
-airlock's whole concern now. (If you're looking for the `Witness`/
-`witness()`/`ArrivalSource` design that used to live here, see this
-repo's git history before 19 Nov 2026.)
+airlock's whole concern.
 
 ## Sending to the logbook
 
@@ -72,7 +70,7 @@ again when it already had.
 
 ## Running the airlock as its own service
 
-`bin/airlock_service.dart` runs the airlock as a logbook subscriber:
+`bin/flight_director_service.dart` runs the airlock as a logbook subscriber:
 building one [`Trajectory`](lib/src/trajectory.dart) per path from its
 `event-admitted-to-mission` and `users-assigned-to-trajectory` entries,
 and reacting to each `action-proposed-by-agent-loop` entry on a
@@ -83,14 +81,14 @@ logbook.
 loop to dial. A loop only ever proposes through the logbook.
 
 ```
-AIRLOCK_LOGBOOK_SOCKET=/run/intersyntactic-logbook/writer.sock \
-AIRLOCK_LOGBOOK_READ_SOCKET=/run/intersyntactic-logbook/reader.sock \
-AIRLOCK_MODEL_DRIVER_SOCKETS=/etc/airlock/model-driver-sockets.json \
-AIRLOCK_PROPOSALS_ENABLED=1 \
-  dart run bin/airlock_service.dart
+FLIGHT_DIRECTOR_LOGBOOK_SOCKET=/run/intersyntactic-logbook/writer.sock \
+FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET=/run/intersyntactic-logbook/reader.sock \
+FLIGHT_DIRECTOR_MODEL_DRIVER_USERS=/etc/flight-director/model-driver-users.json \
+FLIGHT_DIRECTOR_PROPOSALS_ENABLED=1 \
+  dart run bin/flight_director_service.dart
 ```
 
-`bin/airlock_service.dart`'s doc comment says what each variable holds.
+`bin/flight_director_service.dart`'s doc comment says what each variable holds.
 The logbook's read grant for the airlock's user must include every kind
 `kindsTheAirlockReads` names (`dart run bin/subscribed_kinds.dart` prints
 them), among them its own `airlock-decision-on-action` entries and the
