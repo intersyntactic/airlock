@@ -214,7 +214,7 @@ FlightDirectorDecisionOnAction decide(
       model ??
       GrantModelCall(
         CallGoesAsStartingModel(sonnet, rules: rules),
-        entries: modelEntries.entries,
+        entries: EntriesReadFromTrajectory(trajectoryId, modelEntries.entries),
       ),
   onPost: (_) => GrantPost(signIn: hart, by: byRow),
 );
@@ -1308,7 +1308,10 @@ void main() {
       final settings = CallGoesAsStartingModel(sonnet, rules: rules);
       Decision decidedWith(List<Uint8List> entries) => decide(
         proposalOf(AskTheModelAction(modelCall)),
-        model: GrantModelCall(settings, entries: entries),
+        model: GrantModelCall(
+          settings,
+          entries: EntriesReadFromTrajectory(trajectoryId, entries),
+        ),
       ).decision;
 
       // Handed another call's entries too, it lists only its own.
@@ -1318,6 +1321,24 @@ void main() {
       }, modelRead.reads);
       // Handed only another call's entries, its own request is missing.
       expect(switch (decidedWith(other.entries)) {
+        Deny(reason: ModelRequestEntryMissing(:final entry)) => entry,
+        _ => null,
+      }, modelCall.request);
+    });
+
+    test("entries read from another trajectory's chain are missing, even "
+        'when they are exactly the ones the call names', () {
+      final decided = decide(
+        proposalOf(AskTheModelAction(modelCall)),
+        model: GrantModelCall(
+          CallGoesAsStartingModel(sonnet, rules: rules),
+          entries: EntriesReadFromTrajectory(
+            idOf('another trajectory'),
+            modelEntries.entries,
+          ),
+        ),
+      ).decision;
+      expect(switch (decided) {
         Deny(reason: ModelRequestEntryMissing(:final entry)) => entry,
         _ => null,
       }, modelCall.request);
@@ -1685,7 +1706,13 @@ void main() {
       final allow = takenBy(
         proposalOf(AskTheModelAction(modelCall)),
         ModelDriver.named(claudeCodeDriver)!,
-        model: GrantModelCall(settings, entries: modelEntries.entries),
+        model: GrantModelCall(
+          settings,
+          entries: EntriesReadFromTrajectory(
+            trajectoryId,
+            modelEntries.entries,
+          ),
+        ),
       ) as AllowedModelCall; // cast-ok: decided granting
       expect(allow.call.request, modelCall.request);
       expect(

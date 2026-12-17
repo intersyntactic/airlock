@@ -262,7 +262,11 @@ final class ProposalToDecide implements ReadToDecide {
       )) {
         Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
         GrantModelCall(:final settings, :final entries, :final reliedOn) =>
-          switch (ModelRequestAsRead.of(call, entries)) {
+          switch (entries.trajectory == trajectory.id
+              ? ModelRequestAsRead.of(call, entries.stored)
+              : ModelRequestReadNotAsNamed._(
+                  ModelRequestEntryMissing(call.request),
+                )) {
             ModelRequestReadNotAsNamed(:final why) => deny(why, reliedOn),
             final ModelRequestAsRead request => switch (modelDriverOf(
               settings.settings.signIn,
@@ -590,21 +594,35 @@ final class GrantFetch implements FetchRuling {
 /// A model call allowed to go out as [settings], which say what let it
 /// through, with [entries], what the flight director read for it. Deciding
 /// checks them against the call with [ModelRequestAsRead.of]; a call whose
-/// entries are not as named is denied with the [ModelRequestNotAsNamed]
-/// it gives.
+/// entries were read from another trajectory, or are not as named, is
+/// denied with the [ModelRequestNotAsNamed] that gives.
 final class GrantModelCall implements ModelCallRuling {
-  GrantModelCall(
+  const GrantModelCall(
     this.settings, {
-    required Iterable<Uint8List> entries,
+    required this.entries,
     this.reliedOn = const [],
-  }) : entries = List.unmodifiable(entries);
+  });
 
   final CallSettingsGranted settings;
 
-  /// The request entry and its pieces, each as the logbook stores it, read
-  /// from the call's own trajectory. Others are ignored.
-  final List<Uint8List> entries;
+  /// The request entry and its pieces, with the trajectory whose chain
+  /// they were read from.
+  final EntriesReadFromTrajectory entries;
 
   @override
   final List<EntryId> reliedOn;
+}
+
+/// Logbook entries as the logbook stores them (`<kind>`, `<previous>`, then
+/// the body), each read from the chain of [trajectory]. Deciding a model
+/// call takes its entries only from the call's own trajectory, so an entry
+/// another trajectory holds is never sent with it.
+final class EntriesReadFromTrajectory {
+  EntriesReadFromTrajectory(this.trajectory, Iterable<Uint8List> stored)
+    : stored = List.unmodifiable(stored);
+
+  /// The trajectory whose chain [stored] was read from.
+  final TrajectoryId trajectory;
+
+  final List<Uint8List> stored;
 }
