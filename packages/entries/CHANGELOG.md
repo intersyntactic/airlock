@@ -32,3 +32,5 @@
   `notAProposal`, `decidingFailed` or `onTrajectoryNeverDecided`, each from
   the stored bytes of the entry it answers, whose id it works out itself.
   How the flight director decides is no longer here.
+- Takes `is_driver_unit_take_loop` ^0.8.0, where a program driver's
+  serving entry names the `ProgramsFolder` it reads its programs from.
