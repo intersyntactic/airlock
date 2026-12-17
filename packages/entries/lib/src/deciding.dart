@@ -132,9 +132,6 @@ final class ProposalToDecide implements ReadToDecide {
   /// The action as the loop proposed it.
   Action<Object> get action => _proposal.action;
 
-  /// What it would do to the world, as its input says in full.
-  Reach get reach => reachOfAction(_proposal.action);
-
   /// The flight director's deny on this proposal when [decided], or
   /// anything the flight director does to decide it, throws. Its words are
   /// fixed, so what threw stays in the flight director's own log and never
@@ -143,7 +140,9 @@ final class ProposalToDecide implements ReadToDecide {
       FlightDirectorRefusalOfUndecidedEntry._(id, const DecidingFailed._());
 
   /// The one way to make a decision entry. Exactly one callback runs: the
-  /// one for this proposal's kind, handed this proposal's reach. It returns
+  /// one for this proposal's kind, handed this proposal's action, or for a
+  /// read the path, since a text read and a bytes read of one path reveal
+  /// the same file and one rule decides both. It returns
   /// that kind's ruling, and this builds the allow or the deny from its own
   /// copy of the action and [trajectory]'s record, so no value a callback
   /// returns or keeps can become another proposal's allow.
@@ -162,39 +161,41 @@ final class ProposalToDecide implements ReadToDecide {
     required DateTime validUntil,
     required Blocked blocked,
     required ModelDriver? Function(ModelSignInName signIn) modelDriverOf,
-    required ReadRuling Function(Reads reach) onRead,
-    required WriteRuling Function(Writes reach) onWrite,
-    required RunRuling Function(Runs reach) onRun,
-    required WebRequestsRuling Function(MakesWebRequests reach) onWebRequests,
-    required FetchRuling Function(FetchesFromWeb reach) onFetch,
-    required ModelCallRuling Function(CallsTheModel reach) onModelCall,
-    required PostRuling Function(PostsToTrajectoryConversation reach) onPost,
+    required ReadRuling Function(RelativePath path) onRead,
+    required WriteRuling Function(WriteAction action) onWrite,
+    required RunRuling Function(RunAction action) onRun,
+    required WebRequestsRuling Function(MakeWebRequestsAction action)
+    onWebRequests,
+    required FetchRuling Function(FetchAction action) onFetch,
+    required ModelCallRuling Function(AskTheModelAction action) onModelCall,
+    required PostRuling Function(PostAction action) onPost,
   }) {
-    final reach = this.reach;
+    final action = this.action;
     final suit = trajectory.suit;
     Deny deny(DenialReason reason, List<EntryId> reliedOn) =>
         Deny._(action, reason, reliedOn);
-    final Decision ruled = switch (reach) {
-      Reads(:final path, as: final readsAs) => switch (onRead(reach)) {
+    final Decision ruled = switch (action) {
+      ReadAction(:final path) => switch (onRead(path)) {
         Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
-        GrantRead(:final by, :final reliedOn) => switch (readsAs) {
-          ReadsAs.text => AllowedRead._(
-            path,
-            by: by,
-            driver: FileDriver(suit),
-            validUntil: validUntil,
-            reliedOn: reliedOn,
-          ),
-          ReadsAs.bytes => AllowedReadBytes._(
-            path,
-            by: by,
-            driver: FileDriver(suit),
-            validUntil: validUntil,
-            reliedOn: reliedOn,
-          ),
-        },
+        GrantRead(:final by, :final reliedOn) => AllowedRead._(
+          path,
+          by: by,
+          driver: FileDriver(suit),
+          validUntil: validUntil,
+          reliedOn: reliedOn,
+        ),
       },
-      Writes(:final file) => switch (onWrite(reach)) {
+      ReadBytesAction(:final path) => switch (onRead(path)) {
+        Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
+        GrantRead(:final by, :final reliedOn) => AllowedReadBytes._(
+          path,
+          by: by,
+          driver: FileDriver(suit),
+          validUntil: validUntil,
+          reliedOn: reliedOn,
+        ),
+      },
+      WriteAction(:final file) => switch (onWrite(action)) {
         Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
         GrantWrite(:final by, :final reliedOn) => AllowedWrite._(
           file,
@@ -204,7 +205,7 @@ final class ProposalToDecide implements ReadToDecide {
           reliedOn: reliedOn,
         ),
       },
-      Runs(:final program, :final args) => switch (onRun(reach)) {
+      RunAction(:final program, :final args) => switch (onRun(action)) {
         Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
         GrantRun(:final by, :final reliedOn) => AllowedRun._(
           program,
@@ -215,10 +216,10 @@ final class ProposalToDecide implements ReadToDecide {
           reliedOn: reliedOn,
         ),
       },
-      MakesWebRequests(:final requests) => switch (onWebRequests(reach)) {
+      MakeWebRequestsAction(:final requests) => switch (onWebRequests(action)) {
         Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
         GrantWebRequests(:final ruleFor, :final reliedOn) => switch ([
-          for (final request in requests)
+          for (final request in requests.requests)
             switch (ruleFor(request)) {
               (:final rule, :final keeps, :final by) => (
                 request: request,
@@ -241,7 +242,7 @@ final class ProposalToDecide implements ReadToDecide {
           },
         },
       },
-      FetchesFromWeb(:final fetch) => switch (onFetch(reach)) {
+      FetchAction(:final fetch) => switch (onFetch(action)) {
         Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
         GrantFetch(:final keeps, :final reliedOn)
             when !keeps.pairsWith(fetch.keep) =>
@@ -256,7 +257,9 @@ final class ProposalToDecide implements ReadToDecide {
             null => deny(const RedirectRuleDoesNotFit(), reliedOn),
           },
       },
-      CallsTheModel(:final call) => switch (onModelCall(reach)) {
+      AskTheModelAction(requestEntry: final call) => switch (onModelCall(
+        action,
+      )) {
         Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
         GrantModelCall(:final settings, :final entries, :final reliedOn) =>
           switch (ModelRequestAsRead.of(call, entries)) {
@@ -278,31 +281,30 @@ final class ProposalToDecide implements ReadToDecide {
             },
           },
       },
-      PostsToTrajectoryConversation(:final content) =>
-        switch (trajectory.post) {
-          null => deny(const RefusedByRules('no post endpoint'), const []),
-          (UnderWebAddressWithWriter() ||
-                  PinnedBodyWithWriter() ||
-                  ThroughDriverEndpoint()) &&
-              final post =>
-            switch (onPost(reach)) {
-              Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
-              GrantPost(:final signIn, :final by, :final reliedOn) =>
-                switch (_drawPost(post, trajectory.id, content, signIn)) {
-                  final granted? => AllowedPost._(
-                    granted,
-                    by: by,
-                    validUntil: validUntil,
-                    reliedOn: reliedOn,
-                  ),
-                  null => deny(switch (post) {
-                    ThroughDriverEndpoint() => const NoDriverForPostEndpoint(),
-                    UnderWebAddressWithWriter() ||
-                    PinnedBodyWithWriter() => const PostDoesNotFitEndpoint(),
-                  }, reliedOn),
-                },
-            },
-        },
+      PostAction(:final content) => switch (trajectory.post) {
+        null => deny(const RefusedByRules('no post endpoint'), const []),
+        (UnderWebAddressWithWriter() ||
+                PinnedBodyWithWriter() ||
+                ThroughDriverEndpoint()) &&
+            final post =>
+          switch (onPost(action)) {
+            Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
+            GrantPost(:final signIn, :final by, :final reliedOn) =>
+              switch (_drawPost(post, trajectory.id, content, signIn)) {
+                final granted? => AllowedPost._(
+                  granted,
+                  by: by,
+                  validUntil: validUntil,
+                  reliedOn: reliedOn,
+                ),
+                null => deny(switch (post) {
+                  ThroughDriverEndpoint() => const NoDriverForPostEndpoint(),
+                  UnderWebAddressWithWriter() ||
+                  PinnedBodyWithWriter() => const PostDoesNotFitEndpoint(),
+                }, reliedOn),
+              },
+          },
+      },
     };
     return FlightDirectorDecisionOnAction._(
       trajectory.id,

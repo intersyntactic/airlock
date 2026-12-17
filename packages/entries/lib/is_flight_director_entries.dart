@@ -11,7 +11,7 @@
 ///
 /// What it decides on comes from elsewhere: the proposal and model request
 /// from `is_agent_loop_entries`, the action from `is_action_vocabulary`,
-/// the reach, what let it through and why it was denied from
+/// what let it through, why it was denied and what it changes from
 /// `is_flight_rules`, a post's grant from `is_conversation_vocabulary`, and
 /// the drivers from `is_driver_unit_take_loop`. None of their names is
 /// exported here.

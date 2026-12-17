@@ -30,7 +30,7 @@ dependencies:
   is_flight_rules:
     git:
       url: https://github.com/intersyntactic/flight_rules.git
-      ref: 2829a96e1f5db4d65390fb3ae920e2f6d229fa11
+      ref: 40995326da0c4ee37abe5bbc533421e79a9c6301
   is_logbook_vocabulary: ^0.10.0
   is_model_vocabulary: ^0.8.0
   is_node_vocabulary: ^0.1.0

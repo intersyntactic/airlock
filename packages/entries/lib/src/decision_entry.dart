@@ -371,7 +371,7 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
       'allow model call ${call.request.hex} through $driver',
     AllowedPost(:final granted, :final driver) =>
       'allow post as ${granted.asSignIn.name} through $driver',
-    Deny(:final reach, :final why) => 'deny ${_reachName(reach)}: $why',
+    Deny(:final action, :final why) => 'deny ${_actionName(action)}: $why',
   };
 }
 
@@ -396,18 +396,18 @@ final class NotForThisDriver extends ReadForDriver {
   const NotForThisDriver._();
 }
 
-/// [reach]'s action, by name, for [FlightDirectorDecisionOnAction.describe].
-String _reachName(Reach reach) => switch (reach) {
-  Reads(:final path, as: ReadsAs.text) => 'read $path',
-  Reads(:final path, as: ReadsAs.bytes) => 'read bytes $path',
-  Writes(:final file) => 'write ${file.path}',
-  Runs(:final program) => 'run ${program.value}',
-  MakesWebRequests(:final requests) =>
+/// [action], by name, for [FlightDirectorDecisionOnAction.describe].
+String _actionName(Action<Object> action) => switch (action) {
+  ReadAction(:final path) => 'read $path',
+  ReadBytesAction(:final path) => 'read bytes $path',
+  WriteAction(:final file) => 'write ${file.path}',
+  RunAction(:final program) => 'run ${program.value}',
+  MakeWebRequestsAction(:final requests) =>
     'web request(s) to '
-        '${{for (final r in requests) r.origin.value}.join(', ')}',
-  FetchesFromWeb(:final origin) => 'fetch from ${origin.value}',
-  CallsTheModel() => 'model call',
-  PostsToTrajectoryConversation() => 'post',
+        '${{for (final r in requests.requests) r.origin.value}.join(', ')}',
+  FetchAction(:final fetch) => 'fetch from ${fetch.origin.value}',
+  AskTheModelAction() => 'model call',
+  PostAction() => 'post',
 };
 
 /// [decision] as its entry's JSON line holds it, beside the head that says

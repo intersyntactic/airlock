@@ -27,9 +27,6 @@ final class Deny extends Decision {
   @override
   final List<EntryId> reliedOn;
 
-  /// What [action] would have done to the world.
-  Reach get reach => reachOfAction(action);
-
   /// Why, in words, for the model.
   String get why => reason.why;
 
@@ -268,7 +265,7 @@ final class AllowedPost extends Allow<List<PostedMessage>> {
   ];
 }
 
-/// A [MakesWebRequests]' requests, each bound to its own redirect rule,
+/// A [MakeWebRequestsAction]'s requests, each bound to its own redirect rule,
 /// with the row or person that granted that rule: never empty, never a GET.
 final class GrantedWebRequests {
   GrantedWebRequests._(
@@ -305,7 +302,7 @@ final class GrantedWebRequests {
   final List<({GrantedRequest request, AllowedByRowOrPerson by})> requests;
 }
 
-/// A [FetchesFromWeb]' GET, bound to its redirect rule, with the row or
+/// A [FetchAction]'s GET, bound to its redirect rule, with the row or
 /// person that granted it.
 final class GrantedFetch {
   const GrantedFetch._(this.fetch, this.request, this.by);
@@ -337,7 +334,7 @@ final class GrantedFetch {
 /// for a deny, what its action would have changed. A post changes nothing
 /// to block on, since a post is never sealed.
 Set<WhatAnActionChanges> changesOf(Decision decision) => switch (decision) {
-  Deny(:final reach) => WhatAnActionChanges.of(reach),
+  Deny(:final action) => WhatAnActionChanges.of(action),
   AllowedRead() ||
   AllowedReadBytes() ||
   AllowedModelCall() ||
