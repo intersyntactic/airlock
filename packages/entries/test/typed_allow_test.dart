@@ -346,7 +346,9 @@ void main() {
     final read =
         decide(proposalOf(ReadAction(RelativePath('a.dart')))).decision
             as AllowedRead; // cast-ok: decided granting
-    final ran = Ran<ReadResult>(ReadText.parse('hi')!);
+    final ran = Ran<ReadResult>(
+      ReadText.replacingNonInterchangeCharacters('hi'),
+    );
     expect(
       ReadAction(RelativePath('a.dart'))
           .outcomeFromJson(JsonValue.parse(read.outcomeToJson(ran))),
