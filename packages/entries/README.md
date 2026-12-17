@@ -22,16 +22,14 @@ that moves it onto this package. Until then it writes is_airlock_api's
 kinds, so a driver moves to this package in the same release as the service.
 
 A driver reads each decision entry with
-`FlightDirectorDecisionOnAction.readForDriver(body, reader)`. A file or program
-driver serves one suit and reads as
-`SuitDriverWornBy.file(driver, wornBy: trajectory)` (or `.program`), naming
-the trajectory now wearing its suit; the web driver and a model driver
-serve every suit and read as `DriverSharedBySuits.web(driver)` (or
-`.model`). Who an entry is for is read from the entry's head
-before anything else, so an entry for another driver is `NotForThisDriver`
-however the rest of it reads; an allow to this driver decided on another
-trajectory is `NotForThisWearing`; one for this driver that does not read
-throws a `FormatException`.
+`FlightDirectorDecisionOnAction.readForDriver(body, driver)`. Who an entry
+is for is read from the entry's head before anything else, so an entry for
+another driver is `NotForThisDriver` however the rest of it reads, and one
+for this driver that does not read throws a `FormatException`. Whether a
+suit's driver may take an allow decided on a trajectory is checked by the
+logbook at the take, from is_logbook 0.17.2, so the reader does not ask
+which trajectory the suit is assigned to. Deploy a driver on this package with that
+logbook.
 
 A driver's tests write real decision bytes through the same factories the
 flight director uses: an allow through its case's `of` (`AllowedRead.of`,

@@ -5,7 +5,7 @@
 ///
 /// A driver reads its allows with
 /// [FlightDirectorDecisionOnAction.readForDriver], handing it the take
-/// loop's driver and the trajectory now wearing its suit. Each allow and
+/// loop's driver. Each allow and
 /// deny is built through its case's `of`, and a decision or refusal from
 /// the stored bytes of the entry it answers, so a driver's tests write real
 /// decision bytes through the same factories the flight director uses.

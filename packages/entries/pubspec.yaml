@@ -3,7 +3,7 @@ description: >-
   The logbook entries only the flight director writes: its decision on each
   proposed action and its rulings on call settings, with the reader a driver
   takes its allows through and the writer a driver's tests build them with.
-version: 0.1.0
+version: 0.2.0
 repository: https://github.com/intersyntactic/flight_director
 
 environment:

@@ -140,7 +140,7 @@ void main() {
           expect(
             FlightDirectorDecisionOnAction.readForDriver(
               make().toEntryBody(),
-              readerOf(driver, wornBy: record.id),
+              driver,
             ),
             isA<NotForThisDriver>(),
           );
