@@ -10,11 +10,25 @@
   reading the rest, and takes the driver from `is_driver_unit_take_loop`.
 - An allowed post holds a `GrantToPostAsWebRequests`, so it can't hold a
   post through a driver.
-- An allowed run names the file it starts: `GrantRun` takes the
+- An allowed run names the file it starts: `AllowedRun.of` takes the
   `ProgramsFolder` the program is started from, and `AllowedRun.file` is
   that folder and the proposal's program name, an `AbsoluteProgramPath`
   recorded as the run's `file`. A recorded run whose file is not the one
   its program names is refused. The program driver runs that file as
   given, with no PATH search.
-- `Suit` comes from `is_trajectory_os_user_vocabulary`, and `Args` from
-  `is_program_request_vocabulary` 0.7 through `Args.parse`.
+- `Suit` comes from `is_trajectory_os_user_vocabulary`, and `Args`,
+  `ProgramsFolder` and `AbsoluteProgramPath` from
+  `is_program_request_vocabulary` 0.7.1.
+- `readForDriver` takes a `DecisionReader`: a `SuitDriverWornBy` for a
+  file or program driver, naming the trajectory now wearing its suit, or a
+  `DriverSharedBySuits` for the web driver or a model driver, which serve
+  every suit. An allow to a suit's driver decided on any other trajectory
+  is `NotForThisWearing`: it was decided under that wearing's terms, such
+  as its network, so it is never carried out in another.
+- Holds only the entries and how they are read and built. Each allow and
+  deny is built through its case's `of`, `GrantedWebRequests.of` and
+  `GrantedFetch.of` bind requests to their rules, a decision is built by
+  `FlightDirectorDecisionOnAction.answering` and a refusal by
+  `notAProposal`, `decidingFailed` or `onTrajectoryNeverDecided`, each from
+  the stored bytes of the entry it answers, whose id it works out itself.
+  How the flight director decides is no longer here.

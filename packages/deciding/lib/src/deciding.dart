@@ -1,4 +1,24 @@
-part of 'entries.dart';
+import 'dart:convert' show utf8;
+import 'dart:typed_data' show Uint8List;
+
+import 'package:is_action_vocabulary/is_action_vocabulary.dart';
+import 'package:is_agent_loop_entries/is_agent_loop_entries.dart';
+import 'package:is_content_id/is_content_id.dart' show ObjectId;
+import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart';
+import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
+    show FileDriver, ModelDriver, ProgramDriver;
+import 'package:is_flight_director_entries/is_flight_director_entries.dart';
+import 'package:is_flight_rules/is_flight_rules.dart';
+import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart' show Kind;
+import 'package:is_model_vocabulary/is_model_vocabulary.dart';
+import 'package:is_node_vocabulary/is_node_vocabulary.dart'
+    show EntryId, TrajectoryId;
+import 'package:is_program_request_vocabulary/is_program_request_vocabulary.dart';
+import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart';
+import 'package:is_sign_in_vocabulary/is_sign_in_vocabulary.dart';
+import 'package:is_trajectory_os_user_vocabulary/is_trajectory_os_user_vocabulary.dart'
+    show Suit;
+import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart';
 
 // Deciding: the flight director reads a proposal with what it holds about
 // the proposal's trajectory, asks the one callback for the proposal's kind
@@ -68,21 +88,24 @@ sealed class ReadToDecide {
 /// flight director keeps [refused], then the outcome it gives, extending
 /// it.
 final class NotAProposalToDecide implements ReadToDecide {
-  const NotAProposalToDecide._(this.id, this.why);
+  const NotAProposalToDecide._(this.id, this._stored, this.why);
 
   @override
   final EntryId id;
+
+  /// The bytes [id] was worked out from.
+  final Uint8List _stored;
 
   final String why;
 
   /// The flight director's deny on this entry.
   FlightDirectorRefusalOfUndecidedEntry refused() =>
-      FlightDirectorRefusalOfUndecidedEntry._(id, NotAProposal._(why));
+      FlightDirectorRefusalOfUndecidedEntry.notAProposal(_stored, why);
 }
 
 /// A proposal the flight director is to decide, on [trajectory].
 final class ProposalToDecide implements ReadToDecide {
-  ProposalToDecide._(this.id, this.trajectory, this._proposal);
+  ProposalToDecide._(this.id, this._stored, this.trajectory, this._proposal);
 
   /// [storedRequest], the bytes the logbook stored (`<kind>`, `<previous>`,
   /// then the body), read as a proposal on [trajectory], or why it is not
@@ -92,25 +115,30 @@ final class ProposalToDecide implements ReadToDecide {
     Uint8List storedRequest,
     TrajectoryOnRecord trajectory,
   ) {
-    final id = EntryId.parse(ObjectId.of(storedRequest).hex)!; // same digest
-    final first = storedRequest.indexOf(0x0a);
-    final second = first < 0 ? -1 : storedRequest.indexOf(0x0a, first + 1);
-    if (second < 0) return NotAProposalToDecide._(id, 'not a logbook request');
+    // A copy, so the bytes the id is worked out from are the bytes kept.
+    final stored = Uint8List.fromList(storedRequest);
+    final id = EntryId.parse(ObjectId.of(stored).hex)!; // same digest
+    final first = stored.indexOf(0x0a);
+    final second = first < 0 ? -1 : stored.indexOf(0x0a, first + 1);
+    if (second < 0) {
+      return NotAProposalToDecide._(id, stored, 'not a logbook request');
+    }
     final String kind;
     final String body;
     try {
-      kind = utf8.decode(Uint8List.sublistView(storedRequest, 0, first));
-      body = utf8.decode(Uint8List.sublistView(storedRequest, second + 1));
+      kind = utf8.decode(Uint8List.sublistView(stored, 0, first));
+      body = utf8.decode(Uint8List.sublistView(stored, second + 1));
     } on FormatException {
-      return NotAProposalToDecide._(id, 'not UTF-8');
+      return NotAProposalToDecide._(id, stored, 'not UTF-8');
     }
     if (Kind.parse(kind) != _proposalKind) {
-      return NotAProposalToDecide._(id, 'not a proposal');
+      return NotAProposalToDecide._(id, stored, 'not a proposal');
     }
     return switch (ActionProposedByAgentLoop.read(body)) {
-      Rejected(:final why) => NotAProposalToDecide._(id, why),
+      Rejected(:final why) => NotAProposalToDecide._(id, stored, why),
       final ActionProposedByAgentLoop proposal => ProposalToDecide._(
         id,
+        stored,
         trajectory,
         proposal,
       ),
@@ -121,6 +149,9 @@ final class ProposalToDecide implements ReadToDecide {
 
   @override
   final EntryId id;
+
+  /// The bytes [id] was worked out from.
+  final Uint8List _stored;
 
   final TrajectoryOnRecord trajectory;
 
@@ -137,7 +168,7 @@ final class ProposalToDecide implements ReadToDecide {
   /// fixed, so what threw stays in the flight director's own log and never
   /// reaches the loop.
   FlightDirectorRefusalOfUndecidedEntry refusedAsDecidingFailed() =>
-      FlightDirectorRefusalOfUndecidedEntry._(id, const DecidingFailed._());
+      FlightDirectorRefusalOfUndecidedEntry.decidingFailed(_stored);
 
   /// The one way to make a decision entry. Exactly one callback runs: the
   /// one for this proposal's kind, handed this proposal's action, or for a
@@ -173,11 +204,11 @@ final class ProposalToDecide implements ReadToDecide {
     final action = this.action;
     final suit = trajectory.suit;
     Deny deny(DenialReason reason, List<EntryId> reliedOn) =>
-        Deny._(action, reason, reliedOn);
+        Deny.of(action, reason, reliedOn);
     final Decision ruled = switch (action) {
       ReadAction(:final path) => switch (onRead(path)) {
         Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
-        GrantRead(:final by, :final reliedOn) => AllowedRead._(
+        GrantRead(:final by, :final reliedOn) => AllowedRead.of(
           path,
           by: by,
           driver: FileDriver(suit),
@@ -187,7 +218,7 @@ final class ProposalToDecide implements ReadToDecide {
       },
       ReadBytesAction(:final path) => switch (onRead(path)) {
         Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
-        GrantRead(:final by, :final reliedOn) => AllowedReadBytes._(
+        GrantRead(:final by, :final reliedOn) => AllowedReadBytes.of(
           path,
           by: by,
           driver: FileDriver(suit),
@@ -197,7 +228,7 @@ final class ProposalToDecide implements ReadToDecide {
       },
       WriteAction(:final file) => switch (onWrite(action)) {
         Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
-        GrantWrite(:final by, :final reliedOn) => AllowedWrite._(
+        GrantWrite(:final by, :final reliedOn) => AllowedWrite.of(
           file,
           by: by,
           driver: FileDriver(suit),
@@ -207,15 +238,16 @@ final class ProposalToDecide implements ReadToDecide {
       },
       RunAction(:final program, :final args) => switch (onRun(action)) {
         Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
-        GrantRun(:final by, :final programsIn, :final reliedOn) => AllowedRun._(
-          program,
-          args,
-          file: programsIn.fileFor(program),
-          by: by,
-          driver: ProgramDriver(suit),
-          validUntil: validUntil,
-          reliedOn: reliedOn,
-        ),
+        GrantRun(:final by, :final programsIn, :final reliedOn) =>
+          AllowedRun.of(
+            program,
+            args,
+            programsIn: programsIn,
+            by: by,
+            driver: ProgramDriver(suit),
+            validUntil: validUntil,
+            reliedOn: reliedOn,
+          ),
       },
       MakeWebRequestsAction(:final requests) => switch (onWebRequests(action)) {
         Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
@@ -233,8 +265,8 @@ final class ProposalToDecide implements ReadToDecide {
           final asked
               when !asked.every((a) => a.keeps.pairsWith(a.request.keep)) =>
             deny(const KeepRuleDoesNotFit(), reliedOn),
-          final asked => switch (GrantedWebRequests._of(asked)) {
-            final granted? => AllowedWebRequests._(
+          final asked => switch (GrantedWebRequests.of(asked)) {
+            final granted? => AllowedWebRequests.of(
               granted,
               validUntil: validUntil,
               reliedOn: reliedOn,
@@ -249,8 +281,8 @@ final class ProposalToDecide implements ReadToDecide {
             when !keeps.pairsWith(fetch.keep) =>
           deny(const KeepRuleDoesNotFit(), reliedOn),
         GrantFetch(:final rule, :final keeps, :final by, :final reliedOn) =>
-          switch (GrantedFetch._of(fetch, rule, keeps, by)) {
-            final granted? => AllowedFetch._(
+          switch (GrantedFetch.of(fetch, rule, keeps, by)) {
+            final granted? => AllowedFetch.of(
               granted,
               validUntil: validUntil,
               reliedOn: reliedOn,
@@ -263,28 +295,26 @@ final class ProposalToDecide implements ReadToDecide {
       )) {
         Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
         GrantModelCall(:final settings, :final entries, :final reliedOn) =>
-          switch (entries.trajectory == trajectory.id
-              ? ModelRequestAsRead.of(call, entries.stored)
-              : ModelRequestReadNotAsNamed._(
-                  ModelRequestEntryMissing(call.request),
-                )) {
-            ModelRequestReadNotAsNamed(:final why) => deny(why, reliedOn),
-            final ModelRequestAsRead request => switch (modelDriverOf(
-              settings.settings.signIn,
-            )) {
-              final driver? => AllowedModelCall._(
-                request,
-                settings,
-                driver: driver,
-                validUntil: validUntil,
-                reliedOn: reliedOn,
-              ),
-              null => deny(
-                NoModelDriverForSignIn(settings.settings.signIn),
-                reliedOn,
-              ),
-            },
-          },
+          entries.trajectory != trajectory.id
+              ? deny(ModelRequestEntryMissing(call.request), reliedOn)
+              : switch (ModelRequestAsRead.of(call, entries.stored)) {
+                  ModelRequestReadNotAsNamed(:final why) => deny(why, reliedOn),
+                  final ModelRequestAsRead request => switch (modelDriverOf(
+                    settings.settings.signIn,
+                  )) {
+                    final driver? => AllowedModelCall.of(
+                      request,
+                      settings,
+                      driver: driver,
+                      validUntil: validUntil,
+                      reliedOn: reliedOn,
+                    ),
+                    null => deny(
+                      NoModelDriverForSignIn(settings.settings.signIn),
+                      reliedOn,
+                    ),
+                  },
+                },
       },
       PostAction(:final content) => switch (trajectory.post) {
         null => deny(const RefusedByRules('no post endpoint'), const []),
@@ -296,7 +326,7 @@ final class ProposalToDecide implements ReadToDecide {
             Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
             GrantPost(:final signIn, :final by, :final reliedOn) =>
               switch (_drawPost(post, trajectory.id, content, signIn)) {
-                final granted? => AllowedPost._(
+                final granted? => AllowedPost.of(
                   granted,
                   by: by,
                   validUntil: validUntil,
@@ -311,11 +341,11 @@ final class ProposalToDecide implements ReadToDecide {
           },
       },
     };
-    return FlightDirectorDecisionOnAction._(
-      trajectory.id,
-      place,
-      _blockedOrAsRuled(ruled, blocked, deny),
-      proposed: id,
+    return FlightDirectorDecisionOnAction.answering(
+      _stored,
+      trajectory: trajectory.id,
+      place: place,
+      decision: _blockedOrAsRuled(ruled, blocked, deny),
     );
   }
 }

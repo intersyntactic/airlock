@@ -53,3 +53,17 @@ jobs:
       - run: dart analyze --fatal-infos
       - run: dart test
       - run: dart pub publish --dry-run
+
+  # The flight director's deciding, kept apart from its entries until the
+  # service moves onto them; it builds against the entries at this commit.
+  deciding:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/deciding
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dart-lang/setup-dart@v1
+      - run: dart pub get
+      - run: dart analyze --fatal-infos
+      - run: dart test

@@ -22,17 +22,12 @@ import 'package:is_model_vocabulary/is_model_vocabulary.dart';
 import 'package:is_node_vocabulary/is_node_vocabulary.dart'
     show ActorId, DecidedBy, EntryId, PersonName, RuleName, TrajectoryId;
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
-import 'package:is_trajectory_os_user_vocabulary/is_trajectory_os_user_vocabulary.dart'
-    show Suit;
 import 'package:is_program_request_vocabulary/is_program_request_vocabulary.dart';
 import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart';
-import 'package:is_sign_in_vocabulary/is_sign_in_vocabulary.dart';
 import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart';
 
-part 'absolute_program_path.dart';
 part 'allow.dart';
 part 'call_settings.dart';
-part 'deciding.dart';
 part 'decision_entry.dart';
 part 'model_request_reading.dart';
 part 'wire_reading.dart';

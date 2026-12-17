@@ -94,7 +94,7 @@ Allow<Object> _allowFromJson(Object? raw, AllowHead head, String field) {
         final program =
             ProgramName.parse(json.string('program')) ??
             (throw FormatException('$at.program: not a program'));
-        final file = _namingField(AbsoluteProgramPath.fromJson)(
+        final file = _namingField(_fromPlain(AbsoluteProgramPath.fromJson))(
           json.raw('file'),
           '$at.file',
         );
@@ -145,7 +145,7 @@ Allow<Object> _allowFromJson(Object? raw, AllowHead head, String field) {
             }),
         ];
         return AllowedWebRequests._(
-          GrantedWebRequests._of(asked) ??
+          GrantedWebRequests.of(asked) ??
               (throw FormatException(
                 '$at.requests: not changing requests each granted its '
                 'redirect rule',
@@ -162,7 +162,7 @@ Allow<Object> _allowFromJson(Object? raw, AllowHead head, String field) {
           throw FormatException('$at.keeps: can not be granted to its fetch');
         }
         return AllowedFetch._(
-          GrantedFetch._of(
+          GrantedFetch.of(
                 fetch,
                 decodeRedirectRule(json.value('redirects')),
                 keeps,

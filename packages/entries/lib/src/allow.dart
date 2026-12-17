@@ -1,9 +1,9 @@
 part of 'entries.dart';
 
 /// What the flight director decided about one action: an [Allow] of the
-/// case for its action, or a [Deny]. Made only by
-/// [ProposalToDecide.decided], from the proposal it answers, or read back
-/// from its logbook entry.
+/// case for its action, or a [Deny]. Made by the flight director from the
+/// proposal it answers, through each case's `of`, or read back from its
+/// logbook entry.
 sealed class Decision {
   const Decision();
 
@@ -18,6 +18,14 @@ sealed class Decision {
 final class Deny extends Decision {
   Deny._(this.action, this.reason, List<EntryId> reliedOn)
     : reliedOn = List.unmodifiable(reliedOn);
+
+  /// [action], as the loop proposed it, denied because of [reason], having
+  /// read [reliedOn].
+  factory Deny.of(
+    Action<Object> action,
+    DenialReason reason,
+    List<EntryId> reliedOn,
+  ) = Deny._;
 
   /// The action as the loop proposed it.
   final Action<Object> action;
@@ -91,6 +99,14 @@ final class AllowedRead extends Allow<ReadResult> {
     required List<EntryId> reliedOn,
   }) : super._(validUntil, reliedOn);
 
+  factory AllowedRead.of(
+    RelativePath path, {
+    required AllowedByRowOrPerson? by,
+    required FileDriver driver,
+    required DateTime validUntil,
+    required List<EntryId> reliedOn,
+  }) = AllowedRead._;
+
   final RelativePath path;
 
   /// The row or the person that allowed it; null when no rule governs it
@@ -114,6 +130,14 @@ final class AllowedReadBytes extends Allow<BytesReadResult> {
     required List<EntryId> reliedOn,
   }) : super._(validUntil, reliedOn);
 
+  factory AllowedReadBytes.of(
+    RelativePath path, {
+    required AllowedByRowOrPerson? by,
+    required FileDriver driver,
+    required DateTime validUntil,
+    required List<EntryId> reliedOn,
+  }) = AllowedReadBytes._;
+
   final RelativePath path;
 
   /// As [AllowedRead.by].
@@ -135,6 +159,14 @@ final class AllowedWrite extends Allow<Wrote> {
     required DateTime validUntil,
     required List<EntryId> reliedOn,
   }) : super._(validUntil, reliedOn);
+
+  factory AllowedWrite.of(
+    FileText file, {
+    required AllowedByRowOrPerson? by,
+    required FileDriver driver,
+    required DateTime validUntil,
+    required List<EntryId> reliedOn,
+  }) = AllowedWrite._;
 
   final FileText file;
 
@@ -160,6 +192,26 @@ final class AllowedRun extends Allow<RunResult> {
     required List<EntryId> reliedOn,
   }) : super._(validUntil, reliedOn);
 
+  /// A run of [program] with [args], starting the file [program] names in
+  /// [programsIn], so the file is never one the program does not name.
+  factory AllowedRun.of(
+    ProgramName program,
+    Args args, {
+    required ProgramsFolder programsIn,
+    required AllowedRunBy by,
+    required ProgramDriver driver,
+    required DateTime validUntil,
+    required List<EntryId> reliedOn,
+  }) => AllowedRun._(
+    program,
+    args,
+    file: programsIn.fileFor(program),
+    by: by,
+    driver: driver,
+    validUntil: validUntil,
+    reliedOn: reliedOn,
+  );
+
   final ProgramName program;
   final Args args;
 
@@ -184,6 +236,12 @@ final class AllowedWebRequests extends Allow<List<WebResponse>> {
     required List<EntryId> reliedOn,
   }) : super._(validUntil, reliedOn);
 
+  factory AllowedWebRequests.of(
+    GrantedWebRequests granted, {
+    required DateTime validUntil,
+    required List<EntryId> reliedOn,
+  }) = AllowedWebRequests._;
+
   final GrantedWebRequests granted;
 
   @override
@@ -203,6 +261,12 @@ final class AllowedFetch extends Allow<WebResponse> {
     required List<EntryId> reliedOn,
   }) : super._(validUntil, reliedOn);
 
+  factory AllowedFetch.of(
+    GrantedFetch granted, {
+    required DateTime validUntil,
+    required List<EntryId> reliedOn,
+  }) = AllowedFetch._;
+
   final GrantedFetch granted;
 
   @override
@@ -221,6 +285,14 @@ final class AllowedModelCall extends Allow<ModelOutput> {
     required DateTime validUntil,
     required List<EntryId> reliedOn,
   }) : super._(validUntil, reliedOn);
+
+  factory AllowedModelCall.of(
+    ModelRequestAsRead request,
+    CallSettingsGranted granted, {
+    required ModelDriver driver,
+    required DateTime validUntil,
+    required List<EntryId> reliedOn,
+  }) = AllowedModelCall._;
 
   /// The call, with the pieces its request was checked to name.
   final ModelRequestAsRead request;
@@ -256,6 +328,13 @@ final class AllowedPost extends Allow<List<PostedMessage>> {
     required List<EntryId> reliedOn,
   }) : super._(validUntil, reliedOn);
 
+  factory AllowedPost.of(
+    GrantToPostAsWebRequests granted, {
+    required AllowedByRow by,
+    required DateTime validUntil,
+    required List<EntryId> reliedOn,
+  }) = AllowedPost._;
+
   final GrantToPostAsWebRequests granted;
 
   /// The row that let it through.
@@ -280,7 +359,7 @@ final class GrantedWebRequests {
   /// [asked], each request bound to its rule; null when they aren't
   /// [ChangingRequests] or [GrantedRequest.under] refuses one. The one way
   /// a grant is made, from a ruling or from the logbook.
-  static GrantedWebRequests? _of(
+  static GrantedWebRequests? of(
     List<
       ({
         ProposedRequest request,
@@ -315,7 +394,7 @@ final class GrantedFetch {
   /// [fetch]'s GET bound to [rule]; null when [GrantedRequest.under]
   /// refuses. The one way a grant is made, from a ruling or from the
   /// logbook.
-  static GrantedFetch? _of(
+  static GrantedFetch? of(
     WebFetch fetch,
     RedirectRule rule,
     ResponseBodyRule keeps,

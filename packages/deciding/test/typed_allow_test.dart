@@ -16,6 +16,7 @@ import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
         fileDriverOf,
         programDriverOf;
 import 'package:is_file_request_vocabulary/is_file_request_vocabulary.dart';
+import 'package:is_flight_director_deciding/is_flight_director_deciding.dart';
 import 'package:is_flight_director_entries/is_flight_director_entries.dart';
 import 'package:is_flight_rules/is_flight_rules.dart';
 import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
@@ -301,35 +302,34 @@ Map<String, Object?> decisionJson(FlightDirectorDecisionOnAction d) {
 }
 
 void main() {
-  group("a run's program file", () {
-    test(
-      'is an absolute, normalised path JSON can carry, and nothing else',
-      () {
-        for (final good in ['/usr/bin/git', '/opt/suits/r12/programs/ls']) {
-          expect(AbsoluteProgramPath.parse(good)?.value, good, reason: good);
-        }
-        for (final bad in [
-          'git',
-          'usr/bin/git',
-          '',
-          '/',
-          '/usr/bin/',
-          '/usr//bin/git',
-          '/usr/./bin/git',
-          '/usr/../bin/git',
-          '/usr/bin/gi\u0000t',
-          '/usr/bin/\uFFFE',
-          '/usr/bin/\uD800',
-          '/usr/bin/git\n',
-          '/usr/bin/g it',
-          '/usr/bin/\tgit',
-        ]) {
-          expect(AbsoluteProgramPath.parse(bad), isNull, reason: bad);
-          expect(ProgramsFolder.parse(bad), isNull, reason: bad);
-        }
-      },
-    );
+  group('an allow is read only by the wearing it was decided for', () {
+    test('one decided on another trajectory is not for this wearing, '
+        'though addressed to this driver', () {
+      final body = decide(proposalOf(ReadAction(RelativePath('a.dart'))))
+          .toEntryBody();
+      final other = idOf('another started root');
+      expect(
+        FlightDirectorDecisionOnAction.readForDriver(
+          body,
+          SuitDriverWornBy.file(FileDriver(suit), wornBy: other),
+        ),
+        isA<NotForThisWearing>().having(
+          (n) => n.decidedFor,
+          'decidedFor',
+          trajectoryId,
+        ),
+      );
+      expect(
+        FlightDirectorDecisionOnAction.readForDriver(
+          body,
+          SuitDriverWornBy.file(FileDriver(suit), wornBy: trajectoryId),
+        ),
+        isA<ForThisDriver>(),
+      );
+    });
+  });
 
+  group("a run's program file", () {
     test("is the ruling's folder and the program's name, and nothing else", () {
       final ls = ProgramName.parse('ls')!;
       final d = decide(
@@ -394,10 +394,11 @@ void main() {
       );
       final taken = switch (FlightDirectorDecisionOnAction.readForDriver(
         d.toEntryBody(),
-        ProgramDriver(suit),
+        SuitDriverWornBy.program(ProgramDriver(suit), wornBy: trajectoryId),
       )) {
         ForThisDriver(:final allow) => allow,
         NotForThisDriver() => fail('not for the program driver'),
+        NotForThisWearing() => fail('not for this wearing'),
       };
       expect((taken as AllowedRun).file, gitFile); // cast-ok: decided granting
     });
@@ -567,7 +568,7 @@ void main() {
     final write = decide(proposalOf(WriteAction(notes)));
     final forFiles = FlightDirectorDecisionOnAction.readForDriver(
       write.toEntryBody(),
-      FileDriver(suit),
+      SuitDriverWornBy.file(FileDriver(suit), wornBy: trajectoryId),
     );
     expect(
       switch (forFiles) {
@@ -576,6 +577,7 @@ void main() {
           entry.proposed,
         ),
         NotForThisDriver() => null,
+        NotForThisWearing() => null,
       },
       (AllowedWrite, write.proposed),
     );
@@ -588,7 +590,7 @@ void main() {
       expect(
         FlightDirectorDecisionOnAction.readForDriver(
           write.toEntryBody(),
-          driver,
+          readerOf(driver, wornBy: trajectoryId),
         ),
         isA<NotForThisDriver>(),
         reason: '$driver',
@@ -598,7 +600,7 @@ void main() {
     expect(
       FlightDirectorDecisionOnAction.readForDriver(
         model.toEntryBody(),
-        ModelDriver.named(claudeCodeDriver)!,
+        DriverSharedBySuits.model(ModelDriver.named(claudeCodeDriver)!),
       ),
       isA<ForThisDriver>(),
     );
@@ -611,7 +613,7 @@ void main() {
     expect(
       FlightDirectorDecisionOnAction.readForDriver(
         denied.toEntryBody(),
-        FileDriver(suit),
+        SuitDriverWornBy.file(FileDriver(suit), wornBy: trajectoryId),
       ),
       isA<NotForThisDriver>(),
     );
@@ -619,7 +621,7 @@ void main() {
     expect(
       () => FlightDirectorDecisionOnAction.readForDriver(
         Uint8List.fromList(utf8.encode('not a body')),
-        FileDriver(suit),
+        SuitDriverWornBy.file(FileDriver(suit), wornBy: trajectoryId),
       ),
       throwsFormatException,
     );
@@ -635,18 +637,24 @@ void main() {
       AllowHead(WebDriver.web.name, until, reads: const {}),
     );
     expect(
-      FlightDirectorDecisionOnAction.readForDriver(toWeb, FileDriver(suit)),
+      FlightDirectorDecisionOnAction.readForDriver(
+        toWeb,
+        SuitDriverWornBy.file(FileDriver(suit), wornBy: trajectoryId),
+      ),
       isA<NotForThisDriver>(),
     );
     expect(
       FlightDirectorDecisionOnAction.readForDriver(
         garbageUnder(DenyHead.deny),
-        FileDriver(suit),
+        SuitDriverWornBy.file(FileDriver(suit), wornBy: trajectoryId),
       ),
       isA<NotForThisDriver>(),
     );
     expect(
-      () => FlightDirectorDecisionOnAction.readForDriver(toWeb, WebDriver.web),
+      () => FlightDirectorDecisionOnAction.readForDriver(
+        toWeb,
+        DriverSharedBySuits.web(WebDriver.web),
+      ),
       throwsA(
         isA<FormatException>().having(
           (e) => e.message,
@@ -1731,10 +1739,11 @@ void main() {
       ModelCallRuling? model,
     }) => switch (FlightDirectorDecisionOnAction.readForDriver(
       decide(proposal, web: web, fetch: fetch, model: model).toEntryBody(),
-      driver,
+      readerOf(driver, wornBy: trajectoryId),
     )) {
       ForThisDriver(:final allow) => allow,
       NotForThisDriver() => fail('not for $driver'),
+      NotForThisWearing() => fail('not for this wearing'),
     };
 
     test('web requests reach the driver exactly as the allow holds them, '

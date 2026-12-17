@@ -24,6 +24,11 @@ sealed class FlightDirectorDecisionEntry {
   ]) => _readEntry(_decisionBody(body, field), field);
 }
 
+/// The id the logbook names [stored] by: [ObjectId.of] its bytes, header and
+/// body together.
+EntryId _idOfStored(Uint8List stored) =>
+    EntryId.parse(ObjectId.of(stored).hex)!; // same digest
+
 /// [body] as is_logbook_vocabulary reads a decision: its head, then the
 /// bytes after it.
 DecisionBody _decisionBody(Uint8List body, String field) =>
@@ -62,24 +67,43 @@ FlightDirectorDecisionEntry _readEntry(DecisionBody parsed, String field) {
 /// answering [entry], [outcomeToJson], extends it, so the loop that wrote
 /// [entry] is answered.
 ///
-/// Made only from what the flight director read:
-/// [NotAProposalToDecide.refused], [ProposalToDecide.refusedAsDecidingFailed],
-/// or [onTrajectoryNeverDecided] from the stored bytes, so [entry] is always
-/// the id of an entry the flight director holds. Read back by
-/// [FlightDirectorDecisionEntry.readFromHistory].
+/// Made only from the stored bytes the flight director read, by
+/// [notAProposal], [decidingFailed] or [onTrajectoryNeverDecided], so
+/// [entry] is always the id of an entry the flight director holds. Read
+/// back by [FlightDirectorDecisionEntry.readFromHistory].
 final class FlightDirectorRefusalOfUndecidedEntry
     extends FlightDirectorDecisionEntry {
   const FlightDirectorRefusalOfUndecidedEntry._(this.entry, this.why);
 
+  /// [storedRequest], the bytes the logbook stored (`<kind>`, `<previous>`,
+  /// then the body), refused because it is not a proposal: [why] names
+  /// where the bad value was and what was wanted, never the value.
+  static FlightDirectorRefusalOfUndecidedEntry notAProposal(
+    Uint8List storedRequest,
+    String why,
+  ) => FlightDirectorRefusalOfUndecidedEntry._(
+    _idOfStored(storedRequest),
+    NotAProposal._(why),
+  );
+
+  /// [storedProposal], read as a proposal, refused because deciding it
+  /// threw. Its words are fixed, so what threw stays in the flight
+  /// director's own log and never reaches the loop.
+  static FlightDirectorRefusalOfUndecidedEntry decidingFailed(
+    Uint8List storedProposal,
+  ) => FlightDirectorRefusalOfUndecidedEntry._(
+    _idOfStored(storedProposal),
+    const DecidingFailed._(),
+  );
+
   /// [storedRequest], the bytes the logbook stored for an entry on a
   /// trajectory the flight director will never decide, refused because
-  /// [because]. Its id is [ObjectId.of] those bytes, as
-  /// [ProposalToDecide.read] names it; never passed in.
+  /// [because].
   static FlightDirectorRefusalOfUndecidedEntry onTrajectoryNeverDecided(
     Uint8List storedRequest,
     TrajectoryNeverDecided because,
   ) => FlightDirectorRefusalOfUndecidedEntry._(
-    EntryId.parse(ObjectId.of(storedRequest).hex)!, // same digest
+    _idOfStored(storedRequest),
     OnTrajectoryNeverDecided._(because),
   );
 
@@ -238,7 +262,7 @@ enum _NotDecidedCase implements _WireCase {
 /// says: it is the dispatch source. With no outcome written after it, the
 /// logbook shows the action was cut short.
 ///
-/// Made only by [ProposalToDecide.decided], or read back by
+/// Made by [answering] from the stored proposal, or read back by
 /// [FlightDirectorDecisionEntry.readFromHistory] or [readForDriver].
 final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
   const FlightDirectorDecisionOnAction._(
@@ -247,6 +271,21 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
     this.decision, {
     required this.proposed,
   });
+
+  /// [decision] on [storedProposal], the bytes the logbook stored for the
+  /// proposal (`<kind>`, `<previous>`, then the body), on [trajectory] at
+  /// [place]. [proposed] is worked out from those bytes, never passed in.
+  static FlightDirectorDecisionOnAction answering(
+    Uint8List storedProposal, {
+    required TrajectoryId trajectory,
+    required PlaceInTrajectory place,
+    required Decision decision,
+  }) => FlightDirectorDecisionOnAction._(
+    trajectory,
+    place,
+    decision,
+    proposed: _idOfStored(storedProposal),
+  );
 
   /// The kind of the logbook entry the flight director keeps it as.
   static final SenderWritableKind kind = Kind.flightDirectorDecisionOnAction;
@@ -285,10 +324,14 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
     ),
   ).encode();
 
-  /// [body] read by a process serving [driver]: [ForThisDriver] with the
-  /// allow when it is addressed to [driver], and [NotForThisDriver] for a
-  /// deny, a refusal or an allow addressed to another driver, which the
-  /// driver skips.
+  /// [body] read by [reader]: [ForThisDriver] with the allow when it is
+  /// addressed to the reader's driver and, for a [SuitDriverWornBy], was
+  /// decided on the trajectory now wearing that suit; [NotForThisDriver]
+  /// for a deny, a refusal or an allow addressed to another driver; and
+  /// [NotForThisWearing] for an allow to a suit's driver decided on another
+  /// trajectory, whose suit was worn under other terms. The driver skips
+  /// both. A [DriverSharedBySuits] serves every trajectory, so no allow to
+  /// it belongs to another wearing.
   ///
   /// Who it is for is read from the head alone, before the JSON after it,
   /// so an entry for another driver is skipped however its JSON reads.
@@ -296,9 +339,10 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
   /// read, or the entry is for [driver] and malformed.
   static ReadForDriver readForDriver(
     Uint8List body,
-    Driver driver, [
+    DecisionReader reader, {
     String field = 'decided',
-  ]) {
+  }) {
+    final driver = reader.driver;
     final parsed = _decisionBody(body, field);
     switch (parsed.head) {
       case DenyHead():
@@ -309,6 +353,14 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
         break;
     }
     return switch (_readEntry(parsed, field)) {
+      FlightDirectorDecisionOnAction(
+        decision: final Allow<Object> allow,
+        :final trajectoryId,
+      )
+          when allow.driver.name == driver.name &&
+              reader is SuitDriverWornBy &&
+              trajectoryId != reader.wornBy =>
+        NotForThisWearing._(trajectoryId),
       FlightDirectorDecisionOnAction(decision: final Allow<Object> allow) &&
               final entry
           when allow.driver.name == driver.name =>
@@ -375,6 +427,43 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
 
 /// What a driver's read of a decision entry came to: [ForThisDriver] or
 /// [NotForThisDriver].
+/// Who reads a decision entry for its allows: a driver serving one suit,
+/// with the trajectory now wearing it, or a driver every suit shares.
+sealed class DecisionReader {
+  const DecisionReader();
+
+  /// The driver an allow must be addressed to.
+  Driver get driver;
+}
+
+/// A file or program driver, which serves one suit, read during the
+/// wearing of that suit by [wornBy].
+final class SuitDriverWornBy extends DecisionReader {
+  const SuitDriverWornBy.file(FileDriver this.driver, {required this.wornBy});
+
+  const SuitDriverWornBy.program(
+    ProgramDriver this.driver, {
+    required this.wornBy,
+  });
+
+  @override
+  final Driver driver;
+
+  /// The trajectory now wearing the driver's suit.
+  final TrajectoryId wornBy;
+}
+
+/// The web driver or a model driver, which serves every suit's
+/// trajectories.
+final class DriverSharedBySuits extends DecisionReader {
+  const DriverSharedBySuits.web(WebDriver this.driver);
+
+  const DriverSharedBySuits.model(ModelDriver this.driver);
+
+  @override
+  final Driver driver;
+}
+
 sealed class ReadForDriver {
   const ReadForDriver();
 }
@@ -392,6 +481,15 @@ final class ForThisDriver extends ReadForDriver {
 /// this driver.
 final class NotForThisDriver extends ReadForDriver {
   const NotForThisDriver._();
+}
+
+/// An allow addressed to the reading driver but decided on [decidedFor],
+/// not the trajectory now wearing its suit: decided under that wearing's
+/// terms, such as its network, so not to be carried out in this one.
+final class NotForThisWearing extends ReadForDriver {
+  const NotForThisWearing._(this.decidedFor);
+
+  final TrajectoryId decidedFor;
 }
 
 /// [action], by name, for [FlightDirectorDecisionOnAction.describe].
