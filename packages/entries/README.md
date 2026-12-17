@@ -13,7 +13,7 @@ JSON:
 - `FlightDirectorAllowedCallSettingsChoice`,
   `FlightDirectorRefusedCallSettingsChoice` and
   `FlightDirectorWithdrewCallSettingsChoice`, its rulings on a person's
-  choice of model, sign-in and effort.
+  choice of model, account and effort.
 
 ## For a driver
 

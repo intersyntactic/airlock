@@ -21,6 +21,10 @@ Breaking. The airlock is the flight director, on the newest of everything
   position (is_docking_station_entries ^0.36.0).
 - Posts to Teams are drawn by is_teams_posting ^0.1.1 in place of
   is_teams_module.
+- A sign-in is an account throughout, on is_flight_director_entries ^0.4.0,
+  is_flight_rules ^0.32.0 (rules tables in format `v5`),
+  is_docking_station_entries ^0.37.0, is_teams_posting ^0.2.0 and the
+  vocabularies' account releases.
 - `Airlock` is `FlightDirectorEntryWriter`, `runAirlockService` is
   `runFlightDirectorService`, and `kindsTheAirlockReads` is
   `kindsTheFlightDirectorReads`.

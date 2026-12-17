@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:is_account_vocabulary/is_account_vocabulary.dart' show Account;
 import 'package:checked_json/checked_json.dart';
 import 'package:is_action_vocabulary/is_action_vocabulary.dart';
 import 'package:is_agent_loop_entries/is_agent_loop_entries.dart';
@@ -21,7 +22,6 @@ import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
         DriverName,
         Kind,
         SenderWritableKind;
-import 'package:is_model_vocabulary/is_model_vocabulary.dart';
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
 import 'package:is_trajectory_os_user_vocabulary/is_trajectory_os_user_vocabulary.dart'
     show Agency, FileDriverUser, NumberedSuit, OneUser, ProgramDriverUser, Suit;
@@ -180,9 +180,8 @@ ProposalToDecide proposalOf(
   NotAProposalToDecide(:final why) => fail('not a proposal: $why'),
 };
 
-/// The model driver for the one sign-in this test deploys one for.
-ModelDriver? modelDrivers(ModelSignInName signIn) =>
-    signIn.name == 'nick-claude-team'
+/// The model driver for the one account this test deploys one for.
+ModelDriver? modelDrivers(Account account) => account.name == 'nick-claude-team'
     ? ModelDriver.named(claudeCodeDriver)
     : null;
 
@@ -195,7 +194,7 @@ FlightDirectorDecisionOnAction decide(
   WebRequestsRuling? web,
   FetchRuling? fetch,
   ModelCallRuling? model,
-  ModelDriver? Function(ModelSignInName signIn)? modelDriverOf,
+  ModelDriver? Function(Account account)? modelDriverOf,
   Agency? deciderAgency,
 }) => proposal.decided(
   agency: deciderAgency ?? agency,
@@ -227,7 +226,7 @@ FlightDirectorDecisionOnAction decide(
         CallGoesAsStartingModel(sonnet, rules: rules),
         entries: EntriesReadFromTrajectory(trajectoryId, modelEntries.entries),
       ),
-  onPost: (_) => GrantPost(signIn: hart, by: byRow),
+  onPost: (_) => GrantPost(account: hart, by: byRow),
 );
 
 /// One proposal of each case.
@@ -775,17 +774,17 @@ void main() {
     }
   });
 
-  test('a model call goes to the driver its sign-in maps to, and one no '
+  test('a model call goes to the driver its account maps to, and one no '
       'driver serves is denied as a grant that does not fit', () {
     final noDriver = decide(
       proposalOf(AskTheModelAction(modelCall)),
       modelDriverOf: (_) => null,
     ).decision;
     expect(switch (noDriver) {
-      Deny(reason: NoModelDriverForSignIn(:final signIn)) => signIn,
+      Deny(reason: NoModelDriverForAccount(:final account)) => account,
       _ => null,
-    }, sonnet.signIn);
-    // The model is told no sign-in.
+    }, sonnet.account);
+    // The model is told no account.
     expect(
       (noDriver as Deny).why,
       isNot(contains('nick-claude-team')),
@@ -801,7 +800,7 @@ void main() {
   });
 
   test('a post is drawn from its own content to the endpoint on record, as '
-      'the ruling\'s sign-in', () {
+      'the ruling\'s account', () {
     final teamsPost =
         decide(proposalOf(PostAction(content), post: toTeams)).decision
             as AllowedPost; // cast-ok: a post decided granting
@@ -812,7 +811,7 @@ void main() {
     expect(
       [
         for (final r in granted.requests)
-          (r.proposed.signIn, r.proposed.body?.text),
+          (r.proposed.account, r.proposed.body?.text),
       ],
       [(hart, teamsMessageOf('done'))],
     );
@@ -1029,7 +1028,7 @@ void main() {
 
   test('a redirect rule its request can not follow is a grant that does not '
       'fit, never an allow', () {
-    // Any public site is never paired with a request that has a sign-in.
+    // Any public site is never paired with a request that has an account.
     final signed = decide(
       proposalOf(MakeWebRequestsAction(ChangingRequests.of([teamsPost('a')])!)),
       web: GrantWebRequests(
@@ -1075,7 +1074,7 @@ void main() {
     teams,
     method: ChangingMethod.post,
     path: conversation,
-    signIn: hart,
+    account: hart,
     body: RequestBody(teamsMessageOf('hi'), ContentType.json),
     keep: BodyToKeep.bytes,
   );
@@ -1396,7 +1395,7 @@ void main() {
       MayHaveRunBefore(const ChangesAnything(), previous: admission),
       MayHaveRunBefore(const ChangesAtAnyOrigin(), previous: admission),
       WaitsOn(ChangesFileAt(notes.path), allow: admission),
-      NoModelDriverForSignIn(sonnet.signIn),
+      NoModelDriverForAccount(sonnet.account),
       const RedirectRuleDoesNotFit(),
       const PostDoesNotFitEndpoint(),
       const NoDriverForPostEndpoint(),
@@ -1416,9 +1415,9 @@ void main() {
         (reason.runtimeType, reason.why, reason.by),
       );
       expect(back.action, isA<ReadAction>());
-      if (back.reason case NoModelDriverForSignIn(:final signIn)) {
-        expect(signIn, sonnet.signIn);
-        expect(back.why, isNot(contains(signIn.name)));
+      if (back.reason case NoModelDriverForAccount(:final account)) {
+        expect(account, sonnet.account);
+        expect(back.why, isNot(contains(account.name)));
       }
       if (back.reason case HopsSpent(:final spentAt)) {
         expect(spentAt, admission);
@@ -1781,7 +1780,7 @@ void main() {
       expect(
         [
           for (final r in requests)
-            (r.proposed.origin, r.proposed.signIn, r.proposed.body?.text),
+            (r.proposed.origin, r.proposed.account, r.proposed.body?.text),
         ],
         [
           (teams, hart, teamsMessageOf('a')),
@@ -1825,7 +1824,7 @@ void main() {
     });
 
     test('a post sends exactly the requests its writer drew, to the '
-        "record's endpoint, as the ruling's sign-in", () {
+        "record's endpoint, as the ruling's account", () {
       final teamsPost =
           (takenBy(
                 proposalOf(PostAction(content), post: toTeams),
@@ -1833,13 +1832,13 @@ void main() {
               ) as AllowedPost) // cast-ok: decided granting
               .granted;
       expect(teamsPost.to, teamsEndpoint);
-      expect(teamsPost.asSignIn, hart);
+      expect(teamsPost.asAccount, hart);
       expect(
         [
           for (final r in teamsPost.requests)
             (
               r.proposed.path,
-              r.proposed.signIn,
+              r.proposed.account,
               r.proposed.body?.text,
               r.redirects,
             ),
@@ -1866,7 +1865,7 @@ void main() {
           {'channel': 'C123', 'text': 'done'},
         ],
       );
-      expect(slackPost.requests.single.proposed.signIn, hart);
+      expect(slackPost.requests.single.proposed.account, hart);
     });
 
     test("a model call is handed the allow's own request id and "

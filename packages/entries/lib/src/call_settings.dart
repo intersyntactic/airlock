@@ -1,6 +1,6 @@
 part of 'entries.dart';
 
-// Call settings bind: the sign-in, model and effort a model call goes out
+// Call settings bind: the account, model and effort a model call goes out
 // as are the flight director's to grant, from the person's newest allowed choice or
 // the rules' starting model, never from the proposal. The flight director sends
 // exactly the effort chosen and never fills one in, so a call under the
@@ -17,8 +17,8 @@ sealed class CallSettingsGranted {
   /// The rules version that granted it.
   EntryId get rules;
 
-  /// The sign-in and model the call goes out as.
-  ModelAndSignIn get settings;
+  /// The account and model the call goes out as.
+  ModelAndAccount get settings;
 
   /// The effort it is sent at; null sends none, so the model's own default
   /// applies.
@@ -34,7 +34,7 @@ final class CallGoesAsStartingModel extends CallSettingsGranted {
   const CallGoesAsStartingModel(this.settings, {required this.rules});
 
   @override
-  final ModelAndSignIn settings;
+  final ModelAndAccount settings;
 
   @override
   final EntryId rules;
@@ -79,7 +79,7 @@ final class CallGoesAsChoice extends CallSettingsGranted {
   final EntryId decision;
 
   @override
-  final ModelAndSignIn settings;
+  final ModelAndAccount settings;
 
   @override
   final Effort effort;
@@ -108,7 +108,7 @@ final class CallGoesAsStartingModelAfterWithdrawal extends CallSettingsGranted {
   });
 
   @override
-  final ModelAndSignIn settings;
+  final ModelAndAccount settings;
 
   /// The [FlightDirectorAllowedCallSettingsChoice] entry no longer covered.
   final EntryId withdrawn;
@@ -201,7 +201,7 @@ final class FlightDirectorAllowedCallSettingsChoice {
   /// The rules version [row] was found in.
   final EntryId rules;
 
-  final ModelAndSignIn settings;
+  final ModelAndAccount settings;
 
   /// Always a level: the one the dialog showed when the person changed
   /// nothing. The flight director sends exactly this.
@@ -330,7 +330,7 @@ final class FlightDirectorWithdrewCallSettingsChoice {
   final EntryId rules;
 
   /// The starting model calls fall back to.
-  final ModelAndSignIn settings;
+  final ModelAndAccount settings;
 
   JsonObject toJson() => JsonObject.of({
     'trajectory': trajectoryId.hex,

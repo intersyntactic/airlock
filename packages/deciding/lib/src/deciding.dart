@@ -10,12 +10,11 @@ import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
 import 'package:is_flight_director_entries/is_flight_director_entries.dart';
 import 'package:is_flight_rules/is_flight_rules.dart';
 import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart' show Kind;
-import 'package:is_model_vocabulary/is_model_vocabulary.dart';
 import 'package:is_node_vocabulary/is_node_vocabulary.dart'
     show EntryId, TrajectoryId;
 import 'package:is_program_request_vocabulary/is_program_request_vocabulary.dart';
 import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart';
-import 'package:is_sign_in_vocabulary/is_sign_in_vocabulary.dart';
+import 'package:is_account_vocabulary/is_account_vocabulary.dart';
 import 'package:is_trajectory_os_user_vocabulary/is_trajectory_os_user_vocabulary.dart'
     show Agency, FileDriverUser, NumberedSuit, OneUser, ProgramDriverUser, Suit;
 import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart';
@@ -182,7 +181,7 @@ final class ProposalToDecide implements ReadToDecide {
   /// An allow that would change what [blocked] names is a [Deny] instead:
   /// [MayHaveRunBefore] for an action that stopped partway, which needs a
   /// person, and otherwise [WaitsOn] for one still in flight. A model
-  /// call's driver is [modelDriverOf] its settings' sign-in, deployment
+  /// call's driver is [modelDriverOf] its settings' account, deployment
   /// data; one no model driver serves is denied with [GrantDoesNotFit],
   /// since the rules allowed what can't be sent. A post is drawn here, by
   /// the record's writer from this proposal's content, to the record's
@@ -198,7 +197,7 @@ final class ProposalToDecide implements ReadToDecide {
     required Agency agency,
     required DateTime validUntil,
     required Blocked blocked,
-    required ModelDriver? Function(ModelSignInName signIn) modelDriverOf,
+    required ModelDriver? Function(Account account) modelDriverOf,
     required ReadRuling Function(RelativePath path) onRead,
     required WriteRuling Function(WriteAction action) onWrite,
     required RunRuling Function(RunAction action) onRun,
@@ -319,7 +318,7 @@ final class ProposalToDecide implements ReadToDecide {
               : switch (ModelRequestAsRead.of(call, entries.stored)) {
                   ModelRequestReadNotAsNamed(:final why) => deny(why, reliedOn),
                   final ModelRequestAsRead request => switch (modelDriverOf(
-                    settings.settings.signIn,
+                    settings.settings.account,
                   )) {
                     final driver? => AllowedModelCall.of(
                       request,
@@ -329,7 +328,7 @@ final class ProposalToDecide implements ReadToDecide {
                       reliedOn: reliedOn,
                     ),
                     null => deny(
-                      NoModelDriverForSignIn(settings.settings.signIn),
+                      NoModelDriverForAccount(settings.settings.account),
                       reliedOn,
                     ),
                   },
@@ -343,8 +342,8 @@ final class ProposalToDecide implements ReadToDecide {
             final post =>
           switch (onPost(action)) {
             Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
-            GrantPost(:final signIn, :final by, :final reliedOn) =>
-              switch (_drawPost(post, trajectory.id, content, signIn)) {
+            GrantPost(:final account, :final by, :final reliedOn) =>
+              switch (_drawPost(post, trajectory.id, content, account)) {
                 final granted? => AllowedPost.of(
                   granted,
                   by: by,
@@ -370,20 +369,20 @@ final class ProposalToDecide implements ReadToDecide {
 }
 
 /// [content] drawn by [post]'s writer, granted to go to its endpoint as
-/// [signIn]; null when the writer throws, the endpoint's `of` refuses what
+/// [account]; null when the writer throws, the endpoint's `of` refuses what
 /// was drawn, or a driver sends to it, which none does yet.
 GrantToPostAsWebRequests? _drawPost(
   PostEndpointWithWriter post,
   TrajectoryId trajectory,
   PostContent content,
-  SignIn signIn,
+  Account account,
 ) => switch (post) {
   UnderWebAddressWithWriter(:final to, :final writer) => switch (_drawnOrNull(
     () => (writer.draw(to, trajectory, content), writer.readingRule),
   )) {
     (final drawn, final rule)? => GrantToPostUnderWebAddress.of(
       to,
-      asSignIn: signIn,
+      asAccount: account,
       drawn: drawn,
       readingRule: rule,
     ),
@@ -394,7 +393,7 @@ GrantToPostAsWebRequests? _drawPost(
   )) {
     (final pieces, final rule)? => GrantToPostWithPinnedBody.of(
       to,
-      asSignIn: signIn,
+      asAccount: account,
       pieces: pieces,
       readingRule: rule,
     ),
@@ -561,16 +560,16 @@ sealed class PostRuling {
   List<EntryId> get reliedOn;
 }
 
-/// A post allowed by the row [by], to go as [signIn], the sign-in that row
+/// A post allowed by the row [by], to go as [account], the account that row
 /// lets a post to the trajectory's endpoint go as.
 final class GrantPost implements PostRuling {
   const GrantPost({
-    required this.signIn,
+    required this.account,
     required this.by,
     this.reliedOn = const [],
   });
 
-  final SignIn signIn;
+  final Account account;
   final AllowedByRow by;
 
   @override

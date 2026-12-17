@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:is_account_vocabulary/is_account_vocabulary.dart' show Account;
 import 'package:checked_json/checked_json.dart';
 import 'package:is_flight_director_entries/is_flight_director_entries.dart';
 import 'package:is_flight_rules/is_flight_rules.dart'
@@ -10,7 +11,7 @@ import 'package:is_flight_rules/is_flight_rules.dart'
         NoRulesEntry,
         UnreadableRules;
 import 'package:is_model_vocabulary/is_model_vocabulary.dart'
-    show Effort, ModelAndSignIn, ModelName, ModelSignInName;
+    show Effort, ModelAndAccount, ModelName;
 import 'package:is_node_vocabulary/is_node_vocabulary.dart';
 import 'package:is_node_vocabulary/testing.dart';
 import 'package:test/test.dart';
@@ -21,8 +22,8 @@ import 'fixtures.dart' show idOf, rules, sonnet;
 JsonObject throughText(Object? json) => JsonObject.decode(jsonEncode(json));
 
 final everyoneSonnet = RuleName.parse('everyone-sonnet')!;
-final opus = ModelAndSignIn(
-  signIn: ModelSignInName.parse('nick-claude-team')!,
+final opus = ModelAndAccount(
+  account: Account.parse('nick-claude-team')!,
   model: ModelName.parse('claude-opus-5-5')!,
 );
 final choiceDecision = fixtureEntryId('an allowed choice');

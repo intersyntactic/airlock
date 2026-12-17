@@ -384,9 +384,9 @@ String _string(JsonObject json, String key, String field) =>
       _ => throw FormatException('$field.$key: not a string'),
     };
 
-ModelAndSignIn _settings(JsonObject json, String field) {
+ModelAndAccount _settings(JsonObject json, String field) {
   try {
-    return ModelAndSignIn.fromJson(json.raw('settings'));
+    return ModelAndAccount.fromJson(json.raw('settings'));
   } on JsonFieldException catch (e) {
     throw FormatException(
       '$field.settings${e.path.isEmpty ? '' : '.${e.path}'}: not ${e.wanted}',

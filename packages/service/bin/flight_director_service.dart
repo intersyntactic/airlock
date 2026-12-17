@@ -15,8 +15,8 @@
 ///   FLIGHT_DIRECTOR_LOGBOOK_SOCKET      the writer service's Unix socket
 ///   FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET the writer service's read/subscribe
 ///                               socket
-///   FLIGHT_DIRECTOR_MODEL_DRIVER_USERS a JSON object's path, sign-in name ->
-///     the OS user that sign-in's model driver runs as: each sign-in's
+///   FLIGHT_DIRECTOR_MODEL_DRIVER_USERS a JSON object's path, account name ->
+///     the OS user that account's model driver runs as: each account's
 ///     model driver identity (`GrantsReaches.modelDriverOf`).
 ///   FLIGHT_DIRECTOR_PROPOSALS_ENABLED   `1` or `true` once it is confirmed that
 ///                               the logbook enforces that a trajectory's
@@ -28,6 +28,7 @@ library;
 
 import 'dart:io';
 
+import 'package:is_account_vocabulary/is_account_vocabulary.dart' show Account;
 import 'package:is_flight_director_service/is_flight_director_service.dart';
 import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
     show ModelDriver;
@@ -63,9 +64,9 @@ Future<void> main() async {
     exitCode = 64;
     return;
   }
-  final Map<ModelSignInName, ModelDriver> modelDriversByName;
+  final Map<Account, ModelDriver> modelDriversByName;
   try {
-    modelDriversByName = modelDriversNamedBySignIn(
+    modelDriversByName = modelDriversNamedByAccount(
       File(modelDriverUsers).readAsStringSync(),
     );
   } on FormatException catch (e) {
@@ -86,7 +87,7 @@ Future<void> main() async {
   final entryIndex = EntryIndex();
   final grants = GrantsReaches(
     agency: agency,
-    modelDriversBySignIn: modelDriversByName,
+    modelDriversByAccount: modelDriversByName,
   );
   // One SIGTERM watch for both: the service stops taking new entries, and a
   // write the logbook isn't answering stops retrying. `first` ends the

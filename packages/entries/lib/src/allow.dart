@@ -304,7 +304,7 @@ final class AllowedModelCall extends Allow<ModelOutput> {
   @override
   Set<EntryId> get reads => request.reads;
 
-  /// The model driver [granted]'s sign-in maps to.
+  /// The model driver [granted]'s account maps to.
   @override
   final ModelDriver driver;
 
@@ -318,7 +318,7 @@ final class AllowedModelCall extends Allow<ModelOutput> {
 /// A post into the trajectory's own conversation: exactly what [granted]
 /// holds, drawn from this proposal's content by the endpoint's writer when
 /// it was decided, posted to the endpoint the docking station recorded, as
-/// the sign-in the ruling granted. Sent by the web driver, as web requests,
+/// the account the ruling granted. Sent by the web driver, as web requests,
 /// so [granted] is never a post through a driver.
 final class AllowedPost extends Allow<List<PostedMessage>> {
   AllowedPost._(
