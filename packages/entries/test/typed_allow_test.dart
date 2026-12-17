@@ -49,7 +49,10 @@ final until = DateTime.utc(2026, 12, 7, 12);
 final admission = fixtureEntryId('the admission');
 final makeup = AllowedByMakeup(admission: admission);
 
-/// The program file every granted run in these tests runs.
+/// The folder every granted run in these tests starts its program from.
+final binFolder = ProgramsFolder.parse('/usr/bin')!;
+
+/// The file a granted run of `git` starts.
 final gitFile = AbsoluteProgramPath.parse('/usr/bin/git')!;
 final claudeCodeDriver = DriverName.parse('claude-code-driver')!;
 
@@ -204,7 +207,7 @@ FlightDirectorDecisionOnAction decide(
   modelDriverOf: modelDriverOf ?? modelDrivers,
   onRead: (_) => read ?? const GrantRead(by: null),
   onWrite: (_) => GrantWrite(by: byRow),
-  onRun: (_) => run ?? GrantRun(by: makeup, file: gitFile),
+  onRun: (_) => run ?? GrantRun(by: makeup, programsIn: binFolder),
   onWebRequests: (_) =>
       web ??
       GrantWebRequests(
@@ -317,9 +320,61 @@ void main() {
           '/usr/bin/gi\u0000t',
           '/usr/bin/\uFFFE',
           '/usr/bin/\uD800',
+          '/usr/bin/git\n',
+          '/usr/bin/g it',
+          '/usr/bin/\tgit',
         ]) {
           expect(AbsoluteProgramPath.parse(bad), isNull, reason: bad);
+          expect(ProgramsFolder.parse(bad), isNull, reason: bad);
         }
+      },
+    );
+
+    test("is the ruling's folder and the program's name, and nothing else", () {
+      final ls = ProgramName.parse('ls')!;
+      final d = decide(
+        proposalOf(RunAction(ls, Args.parse(['-l'])!)),
+        run: GrantRun(
+          by: makeup,
+          programsIn: ProgramsFolder.parse('/opt/suits/r12/programs')!,
+        ),
+      );
+      expect(
+        (historyOf(d.toEntryBody()).decision
+                as AllowedRun) // cast-ok: decided granting
+            .file
+            .value,
+        '/opt/suits/r12/programs/ls',
+      );
+    });
+
+    test(
+      'a recorded run whose file is named for another program is refused',
+      () {
+        final d = decide(
+          proposalOf(
+            RunAction(ProgramName.parse('git')!, Args.parse(['log'])!),
+          ),
+        );
+        final run =
+            decisionJson(d)['run']!
+                as Map<String, Object?>; // cast-ok: as written
+        expect(
+          whyNot(
+            rewritten(d, {
+              'run': {...run, 'file': '/bin/sh'},
+            }),
+          ),
+          isNotNull,
+        );
+        expect(
+          whyNot(
+            rewritten(d, {
+              'run': {...run, 'file': '/usr/bin/xgit'},
+            }),
+          ),
+          isNotNull,
+        );
       },
     );
 

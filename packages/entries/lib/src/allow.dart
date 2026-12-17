@@ -164,6 +164,7 @@ final class AllowedRun extends Allow<RunResult> {
   final Args args;
 
   /// The file the driver starts: its executor's first argument, as given.
+  /// Always the file [program] names, in the folder the ruling gave.
   final AbsoluteProgramPath file;
   final AllowedRunBy by;
 

@@ -436,7 +436,7 @@ Object? _decisionToJson(Decision decision) {
         'run': {
           'program': program.value,
           'args': args.toJson(),
-          'file': file.value,
+          'file': file.toJson(),
           ...by(allowedBy),
           ...reliedOn(),
         },
