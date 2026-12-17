@@ -6,7 +6,7 @@ import 'package:is_agent_loop_entries/is_agent_loop_entries.dart';
 import 'package:is_content_id/is_content_id.dart';
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart';
 import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
-    show FileDriver, ModelDriver, ProgramDriver, WebDriver;
+    show FileDriver, ModelDriver, ProgramDriver;
 import 'package:is_file_request_vocabulary/is_file_request_vocabulary.dart';
 import 'package:is_flight_director_entries/is_flight_director_entries.dart';
 import 'package:is_flight_rules/is_flight_rules.dart';
@@ -270,49 +270,28 @@ void main() {
     }
   });
 
-  group('a driver reads an allow only within its wearing', () {
+  group('a driver reads the allows addressed to it', () {
     final body = eachCase().first.$2.toEntryBody();
 
-    test('the wearing it was decided for reads it', () {
+    test('its own driver reads it', () {
       expect(
-        FlightDirectorDecisionOnAction.readForDriver(
-          body,
-          SuitDriverWornBy.file(FileDriver(suit), wornBy: trajectory),
-        ),
+        FlightDirectorDecisionOnAction.readForDriver(body, FileDriver(suit)),
         isA<ForThisDriver>(),
       );
     });
 
-    test('another wearing of the same suit does not', () {
-      expect(
-        FlightDirectorDecisionOnAction.readForDriver(
-          body,
-          SuitDriverWornBy.file(
-            FileDriver(suit),
-            wornBy: idOf('another started root'),
-          ),
-        ),
-        isA<NotForThisWearing>().having(
-          (n) => n.decidedFor,
-          'decidedFor',
-          trajectory,
-        ),
-      );
-    });
-
-    test('the web driver, which every suit shares, reads one on any '
-        'trajectory', () {
-      final fetch = eachCase().firstWhere((c) => c.$1 == 'fetch').$2;
+    test("a suit's driver reads one decided on any trajectory; the "
+        'logbook checks the assignment at the take', () {
       final onAnother = FlightDirectorDecisionOnAction.answering(
-        storedProposal(FetchAction(WebFetch(teams, keep: BodyToKeep.text))),
+        storedProposal(ReadAction(RelativePath('a.dart'))),
         trajectory: idOf('another started root'),
         place: place,
-        decision: fetch.decision,
+        decision: eachCase().first.$2.decision,
       );
       expect(
         FlightDirectorDecisionOnAction.readForDriver(
           onAnother.toEntryBody(),
-          const DriverSharedBySuits.web(WebDriver.web),
+          FileDriver(suit),
         ),
         isA<ForThisDriver>(),
       );
@@ -322,10 +301,7 @@ void main() {
       expect(
         FlightDirectorDecisionOnAction.readForDriver(
           body,
-          SuitDriverWornBy.file(
-            FileDriver(Suit.parse('suit-2')!),
-            wornBy: trajectory,
-          ),
+          FileDriver(Suit.parse('suit-2')!),
         ),
         isA<NotForThisDriver>(),
       );

@@ -1,3 +1,15 @@
+## 0.2.0
+
+- **Breaking:** `readForDriver(body, driver)` takes the `Driver` alone.
+  `DecisionReader` and its two cases are removed, and so is the read
+  result for an allow decided on another trajectory, so a read is
+  `ForThisDriver` or `NotForThisDriver`. is_logbook 0.17.2 refuses a take
+  of an allow to a suit's driver unless that suit is assigned to the
+  allow's trajectory, so a driver no longer filters by assignment, and a
+  driver on 0.2.0 deploys with that logbook. A driver that filtered
+  skipped an allow it had taken before its suit was assigned to another
+  trajectory, and the proposal it was running never got its outcome.
+
 ## 0.1.0
 
 - The flight director's decision on a proposed action, its refusal of an
