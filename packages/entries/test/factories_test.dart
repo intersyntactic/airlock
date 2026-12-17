@@ -6,7 +6,7 @@ import 'package:is_agent_loop_entries/is_agent_loop_entries.dart';
 import 'package:is_content_id/is_content_id.dart';
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart';
 import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
-    show FileDriver, ModelDriver, ProgramDriver;
+    show FileDriver, ModelDriver, ProgramDriver, WebDriver;
 import 'package:is_file_request_vocabulary/is_file_request_vocabulary.dart';
 import 'package:is_flight_director_entries/is_flight_director_entries.dart';
 import 'package:is_flight_rules/is_flight_rules.dart';
@@ -277,8 +277,7 @@ void main() {
       expect(
         FlightDirectorDecisionOnAction.readForDriver(
           body,
-          FileDriver(suit),
-          wornBy: trajectory,
+          SuitDriverWornBy.file(FileDriver(suit), wornBy: trajectory),
         ),
         isA<ForThisDriver>(),
       );
@@ -288,8 +287,10 @@ void main() {
       expect(
         FlightDirectorDecisionOnAction.readForDriver(
           body,
-          FileDriver(suit),
-          wornBy: idOf('another started root'),
+          SuitDriverWornBy.file(
+            FileDriver(suit),
+            wornBy: idOf('another started root'),
+          ),
         ),
         isA<NotForThisWearing>().having(
           (n) => n.decidedFor,
@@ -299,12 +300,32 @@ void main() {
       );
     });
 
+    test('the web driver, which every suit shares, reads one on any '
+        'trajectory', () {
+      final fetch = eachCase().firstWhere((c) => c.$1 == 'fetch').$2;
+      final onAnother = FlightDirectorDecisionOnAction.answering(
+        storedProposal(FetchAction(WebFetch(teams, keep: BodyToKeep.text))),
+        trajectory: idOf('another started root'),
+        place: place,
+        decision: fetch.decision,
+      );
+      expect(
+        FlightDirectorDecisionOnAction.readForDriver(
+          onAnother.toEntryBody(),
+          const DriverSharedBySuits.web(WebDriver.web),
+        ),
+        isA<ForThisDriver>(),
+      );
+    });
+
     test('another driver skips it', () {
       expect(
         FlightDirectorDecisionOnAction.readForDriver(
           body,
-          FileDriver(Suit.parse('suit-2')!),
-          wornBy: trajectory,
+          SuitDriverWornBy.file(
+            FileDriver(Suit.parse('suit-2')!),
+            wornBy: trajectory,
+          ),
         ),
         isA<NotForThisDriver>(),
       );

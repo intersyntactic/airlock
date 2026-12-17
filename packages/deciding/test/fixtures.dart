@@ -12,6 +12,10 @@ import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
         GrantToPostThroughDriver,
         PostsThroughDriverToAddress,
         PostText;
+import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
+    show Driver, FileDriver, ModelDriver, ProgramDriver, WebDriver;
+import 'package:is_flight_director_entries/is_flight_director_entries.dart'
+    show DecisionReader, DriverSharedBySuits, SuitDriverWornBy;
 import 'package:is_flight_rules/is_flight_rules.dart' show AllowedByRow;
 import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart';
 import 'package:is_model_vocabulary/is_model_vocabulary.dart'
@@ -181,3 +185,13 @@ ProposedRequest teamsPost(String text) => ProposedRequest.change(
   signIn: hart,
   body: RequestBody(teamsMessageOf(text), ContentType.json),
 );
+
+/// [driver] as the reader it is: a suit's driver read during the wearing
+/// by [wornBy], or a driver every suit shares.
+DecisionReader readerOf(Driver driver, {required TrajectoryId wornBy}) =>
+    switch (driver) {
+      final FileDriver d => SuitDriverWornBy.file(d, wornBy: wornBy),
+      final ProgramDriver d => SuitDriverWornBy.program(d, wornBy: wornBy),
+      final WebDriver d => DriverSharedBySuits.web(d),
+      final ModelDriver d => DriverSharedBySuits.model(d),
+    };

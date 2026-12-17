@@ -324,13 +324,14 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
     ),
   ).encode();
 
-  /// [body] read by a process serving [driver] during the wearing of
-  /// trajectory [wornBy]: [ForThisDriver] with the allow when it is
-  /// addressed to [driver] and was decided on [wornBy]; [NotForThisDriver]
+  /// [body] read by [reader]: [ForThisDriver] with the allow when it is
+  /// addressed to the reader's driver and, for a [SuitDriverWornBy], was
+  /// decided on the trajectory now wearing that suit; [NotForThisDriver]
   /// for a deny, a refusal or an allow addressed to another driver; and
-  /// [NotForThisWearing] for an allow to [driver] decided on another
+  /// [NotForThisWearing] for an allow to a suit's driver decided on another
   /// trajectory, whose suit was worn under other terms. The driver skips
-  /// both.
+  /// both. A [DriverSharedBySuits] serves every trajectory, so no allow to
+  /// it belongs to another wearing.
   ///
   /// Who it is for is read from the head alone, before the JSON after it,
   /// so an entry for another driver is skipped however its JSON reads.
@@ -338,10 +339,10 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
   /// read, or the entry is for [driver] and malformed.
   static ReadForDriver readForDriver(
     Uint8List body,
-    Driver driver, {
-    required TrajectoryId wornBy,
+    DecisionReader reader, {
     String field = 'decided',
   }) {
+    final driver = reader.driver;
     final parsed = _decisionBody(body, field);
     switch (parsed.head) {
       case DenyHead():
@@ -356,7 +357,9 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
         decision: final Allow<Object> allow,
         :final trajectoryId,
       )
-          when allow.driver.name == driver.name && trajectoryId != wornBy =>
+          when allow.driver.name == driver.name &&
+              reader is SuitDriverWornBy &&
+              trajectoryId != reader.wornBy =>
         NotForThisWearing._(trajectoryId),
       FlightDirectorDecisionOnAction(decision: final Allow<Object> allow) &&
               final entry
@@ -424,6 +427,43 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
 
 /// What a driver's read of a decision entry came to: [ForThisDriver] or
 /// [NotForThisDriver].
+/// Who reads a decision entry for its allows: a driver serving one suit,
+/// with the trajectory now wearing it, or a driver every suit shares.
+sealed class DecisionReader {
+  const DecisionReader();
+
+  /// The driver an allow must be addressed to.
+  Driver get driver;
+}
+
+/// A file or program driver, which serves one suit, read during the
+/// wearing of that suit by [wornBy].
+final class SuitDriverWornBy extends DecisionReader {
+  const SuitDriverWornBy.file(FileDriver this.driver, {required this.wornBy});
+
+  const SuitDriverWornBy.program(
+    ProgramDriver this.driver, {
+    required this.wornBy,
+  });
+
+  @override
+  final Driver driver;
+
+  /// The trajectory now wearing the driver's suit.
+  final TrajectoryId wornBy;
+}
+
+/// The web driver or a model driver, which serves every suit's
+/// trajectories.
+final class DriverSharedBySuits extends DecisionReader {
+  const DriverSharedBySuits.web(WebDriver this.driver);
+
+  const DriverSharedBySuits.model(ModelDriver this.driver);
+
+  @override
+  final Driver driver;
+}
+
 sealed class ReadForDriver {
   const ReadForDriver();
 }

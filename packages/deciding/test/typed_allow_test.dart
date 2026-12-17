@@ -311,8 +311,7 @@ void main() {
       expect(
         FlightDirectorDecisionOnAction.readForDriver(
           body,
-          FileDriver(suit),
-          wornBy: other,
+          SuitDriverWornBy.file(FileDriver(suit), wornBy: other),
         ),
         isA<NotForThisWearing>().having(
           (n) => n.decidedFor,
@@ -323,8 +322,7 @@ void main() {
       expect(
         FlightDirectorDecisionOnAction.readForDriver(
           body,
-          FileDriver(suit),
-          wornBy: trajectoryId,
+          SuitDriverWornBy.file(FileDriver(suit), wornBy: trajectoryId),
         ),
         isA<ForThisDriver>(),
       );
@@ -396,8 +394,7 @@ void main() {
       );
       final taken = switch (FlightDirectorDecisionOnAction.readForDriver(
         d.toEntryBody(),
-        ProgramDriver(suit),
-        wornBy: trajectoryId,
+        SuitDriverWornBy.program(ProgramDriver(suit), wornBy: trajectoryId),
       )) {
         ForThisDriver(:final allow) => allow,
         NotForThisDriver() => fail('not for the program driver'),
@@ -571,8 +568,7 @@ void main() {
     final write = decide(proposalOf(WriteAction(notes)));
     final forFiles = FlightDirectorDecisionOnAction.readForDriver(
       write.toEntryBody(),
-      FileDriver(suit),
-      wornBy: trajectoryId,
+      SuitDriverWornBy.file(FileDriver(suit), wornBy: trajectoryId),
     );
     expect(
       switch (forFiles) {
@@ -594,8 +590,7 @@ void main() {
       expect(
         FlightDirectorDecisionOnAction.readForDriver(
           write.toEntryBody(),
-          driver,
-          wornBy: trajectoryId,
+          readerOf(driver, wornBy: trajectoryId),
         ),
         isA<NotForThisDriver>(),
         reason: '$driver',
@@ -605,8 +600,7 @@ void main() {
     expect(
       FlightDirectorDecisionOnAction.readForDriver(
         model.toEntryBody(),
-        ModelDriver.named(claudeCodeDriver)!,
-        wornBy: trajectoryId,
+        DriverSharedBySuits.model(ModelDriver.named(claudeCodeDriver)!),
       ),
       isA<ForThisDriver>(),
     );
@@ -619,8 +613,7 @@ void main() {
     expect(
       FlightDirectorDecisionOnAction.readForDriver(
         denied.toEntryBody(),
-        FileDriver(suit),
-        wornBy: trajectoryId,
+        SuitDriverWornBy.file(FileDriver(suit), wornBy: trajectoryId),
       ),
       isA<NotForThisDriver>(),
     );
@@ -628,8 +621,7 @@ void main() {
     expect(
       () => FlightDirectorDecisionOnAction.readForDriver(
         Uint8List.fromList(utf8.encode('not a body')),
-        FileDriver(suit),
-        wornBy: trajectoryId,
+        SuitDriverWornBy.file(FileDriver(suit), wornBy: trajectoryId),
       ),
       throwsFormatException,
     );
@@ -647,24 +639,21 @@ void main() {
     expect(
       FlightDirectorDecisionOnAction.readForDriver(
         toWeb,
-        FileDriver(suit),
-        wornBy: trajectoryId,
+        SuitDriverWornBy.file(FileDriver(suit), wornBy: trajectoryId),
       ),
       isA<NotForThisDriver>(),
     );
     expect(
       FlightDirectorDecisionOnAction.readForDriver(
         garbageUnder(DenyHead.deny),
-        FileDriver(suit),
-        wornBy: trajectoryId,
+        SuitDriverWornBy.file(FileDriver(suit), wornBy: trajectoryId),
       ),
       isA<NotForThisDriver>(),
     );
     expect(
       () => FlightDirectorDecisionOnAction.readForDriver(
         toWeb,
-        WebDriver.web,
-        wornBy: trajectoryId,
+        DriverSharedBySuits.web(WebDriver.web),
       ),
       throwsA(
         isA<FormatException>().having(
@@ -1750,8 +1739,7 @@ void main() {
       ModelCallRuling? model,
     }) => switch (FlightDirectorDecisionOnAction.readForDriver(
       decide(proposal, web: web, fetch: fetch, model: model).toEntryBody(),
-      driver,
-      wornBy: trajectoryId,
+      readerOf(driver, wornBy: trajectoryId),
     )) {
       ForThisDriver(:final allow) => allow,
       NotForThisDriver() => fail('not for $driver'),

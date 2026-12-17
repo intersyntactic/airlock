@@ -19,8 +19,10 @@
 - `Suit` comes from `is_trajectory_os_user_vocabulary`, and `Args`,
   `ProgramsFolder` and `AbsoluteProgramPath` from
   `is_program_request_vocabulary` 0.7.1.
-- `readForDriver` takes the trajectory now wearing the driver's suit,
-  `wornBy`, and an allow to the driver decided on any other trajectory
+- `readForDriver` takes a `DecisionReader`: a `SuitDriverWornBy` for a
+  file or program driver, naming the trajectory now wearing its suit, or a
+  `DriverSharedBySuits` for the web driver or a model driver, which serve
+  every suit. An allow to a suit's driver decided on any other trajectory
   is `NotForThisWearing`: it was decided under that wearing's terms, such
   as its network, so it is never carried out in another.
 - Holds only the entries and how they are read and built. Each allow and
