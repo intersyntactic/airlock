@@ -14,18 +14,24 @@ Decision _decisionFromJson(Object? raw, DecisionHead head, String field) =>
         _exactly(field, json, keys);
         _noNulls(field, json, keys);
         return Deny._(
-          switch (Action.read(json.object('action'))) {
-            final Action<Object> action => action,
-            NotAnAction(:final why) => throw FormatException(
-              '$field.action: $why',
-            ),
-          },
+          _actionFromJson(json.object('action'), '$field.action'),
           DenialReason.fromJson(json.raw('why'), '$field.why'),
           _reliedOnFromJson(json, field),
         );
       }),
       final AllowHead head => _allowFromJson(raw, head, field),
     };
+
+/// [json] read back as the action `Action.toJson` wrote, refusing any key
+/// an action does not have, since `Action.read` passes over them. The one
+/// place this package reads an action out of its own records.
+Action<Object> _actionFromJson(JsonObject json, String field) {
+  _exactly(field, json, const {'action', 'executable', 'input'});
+  return switch (Action.read(json)) {
+    final Action<Object> action => action,
+    NotAnAction(:final why) => throw FormatException('$field: $why'),
+  };
+}
 
 /// [raw] as the allow [_decisionToJson] wrote under [head].
 Allow<Object> _allowFromJson(Object? raw, AllowHead head, String field) {

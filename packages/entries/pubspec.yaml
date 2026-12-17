@@ -14,23 +14,20 @@ dependencies:
   is_action_vocabulary:
     git:
       url: https://github.com/intersyntactic/action_vocabulary.git
-      ref: 0730b96f22c86966db4754834b7b4d56f2641c19
+      ref: 4fb35f139871e59efcd72a6f9b471039061ecffc
   is_agent_loop_entries:
     git:
       url: https://github.com/intersyntactic/agent_loop.git
       path: packages/entries
-      ref: 5926bb7ea7c4c4e51565b9d35ea8180836c9430d
+      ref: 842b980c6502d1ad6d3ed1a080f6c062c52ff801
   is_content_id: ^0.2.1
-  is_conversation_vocabulary:
-    git:
-      url: https://github.com/intersyntactic/conversation_vocabulary.git
-      ref: 4e6bc0467efe4744036ac4de0addde1ff5f4430e
+  is_conversation_vocabulary: ^0.13.0
   is_driver_unit_take_loop: ^0.5.0
   is_file_request_vocabulary: ^0.7.0
   is_flight_rules:
     git:
       url: https://github.com/intersyntactic/flight_rules.git
-      ref: 40995326da0c4ee37abe5bbc533421e79a9c6301
+      ref: 5bb3881717c185dfca91a549b5f80948355bdd98
   is_logbook_vocabulary: ^0.10.0
   is_model_vocabulary: ^0.8.0
   is_node_vocabulary: ^0.1.0

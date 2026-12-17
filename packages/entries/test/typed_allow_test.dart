@@ -526,6 +526,33 @@ void main() {
     );
   });
 
+  test("a recorded deny whose action carries a key an action does not have "
+      'is refused', () {
+    for (final action in <Action<Object>>[
+      ReadAction(RelativePath('a.dart')),
+      RunAction(git, const Args(['status'])),
+    ]) {
+      final deny = decide(
+        proposalOf(action),
+        read: Refuse(NoRowCovers(rules: rules)),
+        run: Refuse(NoRowCovers(rules: rules)),
+      );
+      final json = decisionJson(deny);
+      final recorded =
+          json['action']! as Map<String, Object?>; // cast-ok: as written
+      expect(
+        whyNot(
+          rewritten(deny, {
+            ...json,
+            'action': {...recorded, 'marker-SENTINEL': 1},
+          }),
+        ),
+        'decided.decision.action: carries a key not expected here',
+        reason: action.actionCase.wire,
+      );
+    }
+  });
+
   test('a cross-kind mix has no encoding', () {
     final write = decide(proposalOf(WriteAction(notes)));
     final json = decisionJson(write);
