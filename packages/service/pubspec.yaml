@@ -13,19 +13,19 @@ resolution: workspace
 dependencies:
   async: ^2.13.1
   checked_json: ^0.7.6
-  is_action_vocabulary: ^0.2.0
-  is_agent_loop_entries: ^0.2.0
+  is_action_vocabulary: ^0.3.0
+  is_agent_loop_entries: ^0.3.0
   is_content_id: ^0.2.1
   is_conversation_vocabulary: ^0.13.1
-  is_deck_chief_entries: ^0.3.0
+  is_deck_chief_entries: ^0.4.0
   is_docking_station_entries: ^0.36.0
-  is_driver_unit_take_loop: ^0.8.0
-  is_file_request_vocabulary: ^0.8.0
+  is_driver_unit_take_loop: ^0.9.0
+  is_file_request_vocabulary: ^0.9.0
   is_flight_director_deciding:
     path: ../deciding
   is_flight_director_entries:
     path: ../entries
-  is_flight_rules: ^0.29.0
+  is_flight_rules: ^0.30.0
   is_logbook_client: ^0.16.0
   is_logbook_vocabulary: ^0.11.0
   is_model_vocabulary: ^0.8.0
@@ -36,7 +36,7 @@ dependencies:
   is_sign_in_vocabulary: ^0.1.4
   is_teams_posting: ^0.1.1
   is_tool_definition_vocabulary: ^0.13.0
-  is_trajectory_os_user_vocabulary: ^0.3.0
+  is_trajectory_os_user_vocabulary: ^0.4.0
   is_web_address_vocabulary: ^0.4.2
   is_web_request_vocabulary: ^0.12.1
 
@@ -44,7 +44,7 @@ dev_dependencies:
   analyzer: ^14.8.0
   # Only to start a real LogbookService in tests (logbook_service_harness.dart)
   # — never imported by lib/ or bin/, which depend on is_logbook_client alone.
-  is_logbook: ^0.17.1
+  is_logbook: ^0.17.2
   # The tests' logbook checks each assigned user's uid.
   is_unix_socket_user_check: ^0.5.0
   lints: ^6.1.0

@@ -7,6 +7,11 @@
 /// through the logbook.
 ///
 /// Environment:
+///   AGENCY                              the agency this flight director
+///                               decides for, as its OS users are named
+///                               (`hart`): root's driver users are named
+///                               for it, and another agency's suits are
+///                               denied.
 ///   FLIGHT_DIRECTOR_LOGBOOK_SOCKET      the writer service's Unix socket
 ///   FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET the writer service's read/subscribe
 ///                               socket
@@ -24,10 +29,25 @@ library;
 import 'dart:io';
 
 import 'package:is_flight_director_service/is_flight_director_service.dart';
+import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
+    show ModelDriver;
 import 'package:is_logbook_client/is_logbook_client.dart' show LogbookReader;
-import 'package:is_teams_module/is_teams_module.dart' show TeamsReplyRequests;
+import 'package:is_teams_posting/is_teams_posting.dart' show TeamsPostRequests;
 
 Future<void> main() async {
+  final agency = switch (Platform.environment['AGENCY']) {
+    final name? => Agency.parse(name),
+    null => null,
+  };
+  if (agency == null) {
+    stderr.writeln(
+      'airlock service: set AGENCY to the agency this flight director '
+      'decides for: a lowercase letter, then lowercase letters and digits, '
+      'at most ${Agency.maxLength} in all',
+    );
+    exitCode = 64;
+    return;
+  }
   final logbookSocket = Platform.environment['FLIGHT_DIRECTOR_LOGBOOK_SOCKET'];
   final logbookReadSocket =
       Platform.environment['FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET'];
@@ -64,7 +84,10 @@ Future<void> main() async {
   }
 
   final entryIndex = EntryIndex();
-  final grants = GrantsReaches(modelDriversBySignIn: modelDriversByName);
+  final grants = GrantsReaches(
+    agency: agency,
+    modelDriversBySignIn: modelDriversByName,
+  );
   // One SIGTERM watch for both: the service stops taking new entries, and a
   // write the logbook isn't answering stops retrying. `first` ends the
   // watch, so a second SIGTERM ends the process at once.
@@ -97,31 +120,33 @@ Future<void> main() async {
       writeLogbookEntry: airlock.writeLogbookEntry,
       writeOutcomeExtending: airlock.writeOutcomeExtending,
       say: stderr.writeln,
-      onTrajectoryStarted: (trajectory, at, makeup, admission, replyEndpoint) =>
+      onTrajectoryStarted: (trajectory, at, makeup, admission, postEndpoint) =>
           grants.noteTrajectoryStart(
             trajectory,
             at: at,
             makeup: makeup,
             admission: admission,
-            replyEndpoint: replyEndpoint,
+            postEndpoint: postEndpoint,
           ),
+      onProgramDriverServing: grants.noteProgramDriverServing,
       onRulesVersion: grants.noteRulesVersion,
       onCallSettingsChosen: grants.noteAllowedCallSettingsChoice,
       writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
       writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+      agency: agency,
       modelDriverOf: grants.modelDriverOf,
       onRead: grants.onRead,
       onWrite: grants.onWrite,
-      onStart: grants.onStart,
+      onRun: grants.onRun,
       onWebRequests: grants.onWebRequests,
       onFetch: grants.onFetch,
       onModelCall: grants.onModelCall,
-      onReply: grants.onReply,
-      webAddressReplies: const TeamsReplyRequests(),
-      // No writer wired for pinned-body replies yet: when one is, build its
-      // collection as `PinnedBodyReplyWriters.of(writers) ?? (throw
-      // StateError('two reply writers claim one address'))` — a collision
-      // must stop the service, not silently turn pinned replies off.
+      onPost: grants.onPost,
+      webAddressPosts: const TeamsPostRequests(),
+      // No writer wired for pinned-body posts yet: when one is, build its
+      // collection as `PinnedBodyPostWriters.of(writers) ?? (throw
+      // StateError('two post writers claim one address'))`, since a
+      // collision must stop the service, not turn pinned posts off.
     );
   } on StoppedBeforeTheLogbookAnswered {
     stderr.writeln(

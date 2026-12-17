@@ -4,20 +4,35 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:async/async.dart' show StreamGroup;
-import 'package:checked_json/checked_json.dart' show JsonObject;
-import 'package:is_airlock_api/is_airlock_api.dart';
+import 'package:checked_json/checked_json.dart'
+    show JsonObject, VouchedJsonValue;
+import 'package:is_action_vocabulary/is_action_vocabulary.dart'
+    show
+        AskTheModelAction,
+        FetchAction,
+        MakeWebRequestsAction,
+        PostAction,
+        RunAction,
+        WriteAction;
+import 'package:is_agent_loop_entries/is_agent_loop_entries.dart'
+    show ActionProposedByAgentLoop, ModelRequestFromPieces, ModelRequestPiece;
 import 'package:is_content_id/is_content_id.dart' show ObjectId;
 import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
     show
-        RepliesThroughDriverToAddress,
-        RepliesUnderWebAddress,
-        RepliesWithPinnedBodyFields,
-        ReplyEndpoint;
-import 'package:is_docking_station_api/is_docking_station_api.dart'
-    show CallSettingsChosen;
-import 'package:is_docking_station_api/trajectory_followers.dart'
+        PostEndpoint,
+        PostsThroughDriverToAddress,
+        PostsUnderWebAddress,
+        PostsWithPinnedBodyFields,
+        WritesPostRequests;
+import 'package:is_deck_chief_entries/is_deck_chief_entries.dart'
+    show UsersAssignedToTrajectory;
+import 'package:is_docking_station_entries/is_docking_station_entries.dart'
+    show DockingStationEntryKind;
+import 'package:is_docking_station_entries/trajectory_followers.dart'
     show
+        CallSettingsChosen,
         CallSettingsChosenRead,
+        DeliveryItem,
         EventGoesOnTrajectory,
         EventJoinsMission,
         EventNotAdmittedRead,
@@ -28,18 +43,38 @@ import 'package:is_docking_station_api/trajectory_followers.dart'
         TrajectoryStarts,
         UnreadableForTrajectoryFollowers,
         readForTrajectoryFollowers;
+import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
+    show
+        DriverProcessServing,
+        ModelDriver,
+        OtherDriverProcessServing,
+        ProgramDriverProcessServing;
+import 'package:is_flight_director_deciding/is_flight_director_deciding.dart';
+import 'package:is_flight_director_entries/is_flight_director_entries.dart';
 import 'package:is_flight_rules/is_flight_rules.dart';
 import 'package:is_logbook_client/is_logbook_client.dart'
     show CaughtUp, Entry, Subscribed;
-import 'package:is_logbook_format/is_logbook_format.dart'
-    show AllowHead, DecisionBody, DecisionHead, DenyHead, Kind;
+import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
+    show
+        AllowHead,
+        DecisionBody,
+        DecisionHead,
+        DenyHead,
+        Kind,
+        SenderWritableKind;
 import 'package:is_model_vocabulary/is_model_vocabulary.dart'
     show ModelSignInName;
+import 'package:is_node_vocabulary/is_node_vocabulary.dart'
+    show EntryId, TrajectoryId;
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
-import 'package:is_pool_user_vocabulary/is_pool_user_vocabulary.dart' show Suit;
-import 'package:is_shapes/is_shapes.dart' show EntryId, TrajectoryId;
+import 'package:is_program_request_vocabulary/is_program_request_vocabulary.dart'
+    show ProgramsFolder;
+import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart'
+    show RelativePath;
 import 'package:is_tool_definition_vocabulary/is_tool_definition_vocabulary.dart'
     show ProposalCheck;
+import 'package:is_trajectory_os_user_vocabulary/is_trajectory_os_user_vocabulary.dart'
+    show Agency, ProgramDriverUser, Suit;
 
 import 'decide_reach.dart' show CallChoiceDecision;
 import 'entry_index.dart';
@@ -74,8 +109,8 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   var _stopSeen = false;
   final Future<void> Function(Duration duration) _sleep;
 
-  /// Writes [decision] under [AirlockDecisionOnAction.kind], as
-  /// [AirlockDecisionOnAction.toEntryBody] encodes it: `is_logbook`'s own
+  /// Writes [decision] under [FlightDirectorDecisionOnAction.kind], as
+  /// [FlightDirectorDecisionOnAction.toEntryBody] encodes it: `is_logbook`'s own
   /// design is that nothing checks a decision as it runs, so a person
   /// reads its one JSON line instead.
   ///
@@ -89,10 +124,12 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// they are kept once: an allow carries its own `validUntil`, so a
   /// decision made again after a restart would be different bytes.
   @override
-  Future<DecisionWrite> writeDecision(AirlockDecisionOnAction decision) async {
+  Future<DecisionWrite> writeDecision(
+    FlightDirectorDecisionOnAction decision,
+  ) async {
     try {
       final entry = await _sendUntilKept(
-        AirlockDecisionOnAction.kind,
+        FlightDirectorDecisionOnAction.kind,
         decision.toEntryBody(),
       );
       return switch (decision.decision) {
@@ -128,7 +165,10 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// Sends [body] once, retrying a [LogbookFailed] write with backoff
   /// until it is kept: the same bytes sent again are kept once. Throws any
   /// refusal.
-  Future<ObjectId> _sendUntilKept(String kind, Uint8List body) async {
+  Future<ObjectId> _sendUntilKept(
+    SenderWritableKind kind,
+    Uint8List body,
+  ) async {
     for (var attempt = 0; ; attempt++) {
       try {
         return await _logbook.send(kind, body);
@@ -142,12 +182,12 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// entry whose bytes the logbook refused. Returns false when another
   /// outcome answered first.
   Future<bool> _answerInstead(
-    AirlockDecisionOnAction decision,
+    FlightDirectorDecisionOnAction decision,
     ObjectId previous,
     Outcome<Never> answer,
   ) {
     return _sendOutcome(
-      outcomeOfProposedActionKind,
+      Kind.outcomeOfProposedAction,
       utf8.encode(
         jsonEncode(
           outcomeOfProposedActionToJson(
@@ -166,7 +206,7 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// answered there. Throws any refusal, which only [RefusalReach]'s
   /// answered-elsewhere and these-bytes cases leave to the caller.
   Future<bool> _sendOutcome(
-    String kind,
+    SenderWritableKind kind,
     Uint8List body, {
     required ObjectId previous,
   }) async {
@@ -188,7 +228,7 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// Writes [denied]'s [NothingRan] extending the entry it was kept as.
   ///
   /// The outcome is [outcomeOfProposedActionToJson], under
-  /// [outcomeOfProposedActionKind]: the loop's `propose()` is waiting to
+  /// [Kind.outcomeOfProposedAction]: the loop's `propose()` is waiting to
   /// decode exactly that back, and a human line there would leave it
   /// waiting forever instead of failing loudly.
   ///
@@ -211,7 +251,7 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
     );
     try {
       final kept = await _sendOutcome(
-        outcomeOfProposedActionKind,
+        Kind.outcomeOfProposedAction,
         utf8.encode(body),
         previous: denied.entry,
       );
@@ -238,7 +278,7 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
     required ObjectId extending,
     required Outcome<Never> result,
   }) => _sendOutcome(
-    outcomeOfProposedActionKind,
+    Kind.outcomeOfProposedAction,
     utf8.encode(
       jsonEncode(
         outcomeOfProposedActionToJson(proposed, result.toJson((_) => null)),
@@ -254,12 +294,14 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// the two writes the deny again, which comes back as the same entry.
   /// A deny or outcome that another one already holds the place of means
   /// the entry is answered there, and this writes nothing more.
-  Future<void> writeRefusal(AirlockRefusalOfUndecidedEntry refusal) async {
+  Future<void> writeRefusal(
+    FlightDirectorRefusalOfUndecidedEntry refusal,
+  ) async {
     // A deny lets nothing act, so it is retried however late it lands.
     final ObjectId denial;
     try {
       denial = await _sendUntilKept(
-        AirlockDecisionOnAction.kind,
+        FlightDirectorDecisionOnAction.kind,
         refusal.toEntryBody(),
       );
     } on LogbookRefused catch (e) {
@@ -267,7 +309,7 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
       rethrow;
     }
     await _sendOutcome(
-      outcomeOfProposedActionKind,
+      Kind.outcomeOfProposedAction,
       utf8.encode(jsonEncode(refusal.outcomeToJson())),
       previous: denial,
     );
@@ -276,35 +318,35 @@ final class Airlock implements DecidesActionsAndWritesToTheLogbook {
   /// Writes [line] under [skippedMalformedEntryKind], for a historical
   /// entry [runAirlockService] skipped rather than crash-looping on: same
   /// "nothing checks it as it runs, a person reads it" pattern as
-  /// [AirlockDecisionOnAction]'s own kind.
+  /// [FlightDirectorDecisionOnAction]'s own kind.
   Future<void> writeLogbookEntry(String line) async {
     await _logbook.send(skippedMalformedEntryKind, utf8.encode(line));
   }
 
-  /// Writes [allowed] as its own [AirlockAllowedCallSettingsChoice.kind]
+  /// Writes [allowed] as its own [FlightDirectorAllowedCallSettingsChoice.kind]
   /// entry: a fresh chain no trajectory owns, same as every other
   /// decision this package keeps. Returns the entry's own id, what
   /// [CallChoiceDecision.entry] names wherever this choice governs a
   /// later model call.
   Future<EntryId> writeAllowedCallSettingsChoice(
-    AirlockAllowedCallSettingsChoice allowed,
+    FlightDirectorAllowedCallSettingsChoice allowed,
   ) async {
     final id = await _logbook.send(
-      AirlockAllowedCallSettingsChoice.kind,
+      FlightDirectorAllowedCallSettingsChoice.kind,
       utf8.encode(jsonEncode(allowed.toJson())),
     );
     return EntryId.parse(id.hex)!;
   }
 
-  /// Writes [refused] as its own [AirlockRefusedCallSettingsChoice.kind]
+  /// Writes [refused] as its own [FlightDirectorRefusedCallSettingsChoice.kind]
   /// entry: a kind of its own, never a case of
-  /// [AirlockAllowedCallSettingsChoice], so reading the newest allowed
+  /// [FlightDirectorAllowedCallSettingsChoice], so reading the newest allowed
   /// choice can never pick up a refusal.
   Future<void> writeRefusedCallSettingsChoice(
-    AirlockRefusedCallSettingsChoice refused,
+    FlightDirectorRefusedCallSettingsChoice refused,
   ) async {
     await _logbook.send(
-      AirlockRefusedCallSettingsChoice.kind,
+      FlightDirectorRefusedCallSettingsChoice.kind,
       utf8.encode(jsonEncode(refused.toJson())),
     );
   }
@@ -322,7 +364,7 @@ sealed class DecisionWrite {
 sealed class DecisionKept extends DecisionWrite {
   const DecisionKept._(this.decision, this.entry);
 
-  final AirlockDecisionOnAction decision;
+  final FlightDirectorDecisionOnAction decision;
   final ObjectId entry;
 }
 
@@ -361,34 +403,32 @@ final class StoppedBeforeTheLogbookAnswered implements Exception {
 
 /// A historical entry [runAirlockService] skipped instead of crashing on,
 /// so systemd's restart-and-replay does not die on the same entry forever.
-const skippedMalformedEntryKind = 'skipped-malformed-entry';
+final skippedMalformedEntryKind = Kind.parse('skipped-malformed-entry')!;
 
-/// [endpoint] paired with the one module writer that can draw a reply for
-/// its own kind, as `is_airlock_api`'s own [TrajectoryOnRecord.reply]
-/// wants it; null when there is no endpoint, or no writer claims the one
-/// there is — a reply to an endpoint this trajectory has no writer for
-/// runs nothing, [ProposalToDecide.decided] denying it the same way as a
-/// trajectory with no endpoint at all.
-ReplyEndpointWithWriter? _replyEndpointWithWriter(
-  ReplyEndpoint? endpoint,
-  WritesReplyRequests<RepliesUnderWebAddress>? webAddressReplies,
-  PinnedBodyReplyWriters? pinnedBodyReplies,
+/// [endpoint] paired with the one writer that can draw a post for its
+/// kind, as deciding's [TrajectoryOnRecord] wants it; null when there is no
+/// endpoint, or no writer claims the one there is. A post to an endpoint
+/// this trajectory has no writer for runs nothing: deciding denies it the
+/// same way as a post on a trajectory with no endpoint at all.
+PostEndpointWithWriter? _postEndpointWithWriter(
+  PostEndpoint? endpoint,
+  WritesPostRequests<PostsUnderWebAddress>? webAddressPosts,
+  PinnedBodyPostWriters? pinnedBodyPosts,
 ) => switch (endpoint) {
   null => null,
-  final RepliesUnderWebAddress to => switch (webAddressReplies) {
+  final PostsUnderWebAddress to => switch (webAddressPosts) {
     null => null,
     final writer => UnderWebAddressWithWriter(to, writer),
   },
-  final RepliesWithPinnedBodyFields to => switch (pinnedBodyReplies?.writerFor(
+  final PostsWithPinnedBodyFields to => switch (pinnedBodyPosts?.writerFor(
     to,
   )) {
     null => null,
     final writer => PinnedBodyWithWriter(to, writer),
   },
-  // No driver sends a reply through a driver yet (is_airlock_api's own
-  // design); still paired with its endpoint so a reply to it is denied as
-  // NoDriverForReplyEndpoint, not read as "no endpoint at all".
-  final RepliesThroughDriverToAddress to => ThroughDriverEndpoint(to),
+  // No driver sends a post yet; still paired with its endpoint so a post
+  // to it is denied as NoDriverForPostEndpoint, not as no endpoint at all.
+  final PostsThroughDriverToAddress to => ThroughDriverEndpoint(to),
 };
 
 Future<void> _delay(Duration duration) => Future<void>.delayed(duration);
@@ -442,10 +482,11 @@ _OpenDecision _openDecision(
 /// The `validUntil` of the allow [body] holds; null when it can't be read.
 DateTime? _validUntilOf(Uint8List body) {
   try {
-    return switch (AirlockDecisionEntry.readFromHistory(body)) {
-      AirlockDecisionOnAction(decision: final Allow<Object> allow) =>
+    return switch (FlightDirectorDecisionEntry.readFromHistory(body)) {
+      FlightDirectorDecisionOnAction(decision: final Allow<Object> allow) =>
         allow.validUntil,
-      AirlockDecisionOnAction() || AirlockRefusalOfUndecidedEntry() => null,
+      FlightDirectorDecisionOnAction() ||
+      FlightDirectorRefusalOfUndecidedEntry() => null,
     };
   } on FormatException {
     return null;
@@ -456,12 +497,12 @@ DateTime? _validUntilOf(Uint8List body) {
 /// shapes [body] holds.
 String _whyDenied(Uint8List body) {
   try {
-    switch (AirlockDecisionEntry.readFromHistory(body)) {
-      case AirlockRefusalOfUndecidedEntry(:final why):
+    switch (FlightDirectorDecisionEntry.readFromHistory(body)) {
+      case FlightDirectorRefusalOfUndecidedEntry(:final why):
         return why.why;
-      case AirlockDecisionOnAction(decision: Deny(:final why)):
+      case FlightDirectorDecisionOnAction(decision: Deny(:final why)):
         return why;
-      case AirlockDecisionOnAction():
+      case FlightDirectorDecisionOnAction():
         break;
     }
   } on FormatException {
@@ -470,26 +511,31 @@ String _whyDenied(Uint8List body) {
   return 'the airlock denied it';
 }
 
-/// A trajectory's makeup, its given tools unchecked: the airlock decides
-/// each proposal a tool makes when it arrives, by the rules.
-TrajectoryMakeup _readMakeup(JsonObject json) =>
-    TrajectoryMakeup.fromJson(json, check: ProposalCheck.none);
+/// A trajectory's makeup, its given tools unchecked: the flight director
+/// decides each proposal a tool makes when it arrives, by the rules. The
+/// makeup is vouched for as not the model's text: it comes from an
+/// admission, which the logbook takes only from the docking station.
+TrajectoryMakeup _readMakeup(JsonObject json) => TrajectoryMakeup.fromJson(
+  VouchedJsonValue.notWrittenBySender(json),
+  check: ProposalCheck.none,
+);
 
-final _admittedKind = Kind.parse('event-admitted-to-mission')!;
-final _rulesVersionKind = Kind.parse('rules-version')!;
-final _assignedKind = Kind.parse('users-assigned-to-trajectory')!;
-final _proposedKind = Kind.parse(ActionProposedByAgentLoop.kind)!;
-final _resultKind = Kind.parse(outcomeOfProposedActionKind)!;
-final _decisionKind = Kind.parse(AirlockDecisionOnAction.kind)!;
+final _admittedKind = DockingStationEntryKind.eventAdmittedToMission;
+final _rulesVersionKind = DockingStationEntryKind.rulesVersion;
+final _assignedKind = UsersAssignedToTrajectory.kind;
+final _proposedKind = ActionProposedByAgentLoop.kind;
+final _resultKind = Kind.outcomeOfProposedAction;
+final _decisionKind = FlightDirectorDecisionOnAction.kind;
 final _takeKind = Kind.take;
 final _trajectoryClosedKind = Kind.trajectoryClosed;
-final _callSettingsChosenKind = Kind.parse('call-settings-chosen')!;
-final _allowedCallSettingsChoiceKind = Kind.parse(
-  AirlockAllowedCallSettingsChoice.kind,
-)!;
-final _refusedCallSettingsChoiceKind = Kind.parse(
-  AirlockRefusedCallSettingsChoice.kind,
-)!;
+final _callSettingsChosenKind = DockingStationEntryKind.callSettingsChosen;
+final _allowedCallSettingsChoiceKind =
+    FlightDirectorAllowedCallSettingsChoice.kind;
+final _refusedCallSettingsChoiceKind =
+    FlightDirectorRefusedCallSettingsChoice.kind;
+final _servingKind = Kind.driverProcessServing;
+final _modelRequestKind = ModelRequestFromPieces.kind;
+final _modelRequestPieceKind = ModelRequestPiece.kind;
 
 /// Every kind the airlock reads from the logbook. Pass to
 /// [LogbookReader.subscribe]'s `kinds` so the airlock asks for exactly
@@ -508,6 +554,9 @@ final kindsTheAirlockReads = {
   _callSettingsChosenKind,
   _allowedCallSettingsChoiceKind,
   _refusedCallSettingsChoiceKind,
+  _servingKind,
+  _modelRequestKind,
+  _modelRequestPieceKind,
 };
 
 /// Merged into [runAirlockService]'s subscription to mean "stop here":
@@ -597,46 +646,13 @@ final class _WatchesProcessSigterm extends Stream<void> {
 /// is_airlock_api's own type, not is_logbook's — equal in value, never in
 /// type.
 
-/// `users-assigned-to-trajectory`'s body, in the exact shape the logbook
-/// fixes and refuses in any other. A copy of the type until a shared
-/// package holds it for both sides.
-final class _Assigned {
-  const _Assigned({required this.trajectory, required this.suit});
-
-  final TrajectoryId trajectory;
-  final Suit suit;
-}
-
-_Assigned? _decodeAssigned(Uint8List body) {
-  final Object? json;
-  try {
-    json = jsonDecode(utf8.decode(body));
-  } on FormatException {
-    return null;
-  }
-  if (json
-      case {
-        'trajectory': final String trajectory,
-        'mission': final String _,
-        'loopUser': final String _,
-        'suit': final String suit,
-      }
-      when json.length == 4) {
-    return switch ((TrajectoryId.parse(trajectory), Suit.parse(suit))) {
-      (final t?, final s?) => _Assigned(trajectory: t, suit: s),
-      _ => null,
-    };
-  }
-  return null;
-}
-
-/// [body] read as an [AirlockAllowedCallSettingsChoice]; null when it is
+/// [body] read as a [FlightDirectorAllowedCallSettingsChoice]; null when it is
 /// not valid UTF-8, not JSON, or not that shape.
-AirlockAllowedCallSettingsChoice? _decodeAllowedCallSettingsChoice(
+FlightDirectorAllowedCallSettingsChoice? _decodeAllowedCallSettingsChoice(
   Uint8List body,
 ) {
   try {
-    return AirlockAllowedCallSettingsChoice.fromJson(
+    return FlightDirectorAllowedCallSettingsChoice.fromJson(
       JsonObject.decode(utf8.decode(body)),
     );
   } on FormatException {
@@ -644,13 +660,13 @@ AirlockAllowedCallSettingsChoice? _decodeAllowedCallSettingsChoice(
   }
 }
 
-/// [body] read as an [AirlockRefusedCallSettingsChoice]; null when it is
+/// [body] read as a [FlightDirectorRefusedCallSettingsChoice]; null when it is
 /// not valid UTF-8, not JSON, or not that shape.
-AirlockRefusedCallSettingsChoice? _decodeRefusedCallSettingsChoice(
+FlightDirectorRefusedCallSettingsChoice? _decodeRefusedCallSettingsChoice(
   Uint8List body,
 ) {
   try {
-    return AirlockRefusedCallSettingsChoice.fromJson(
+    return FlightDirectorRefusedCallSettingsChoice.fromJson(
       JsonObject.decode(utf8.decode(body)),
     );
   } on FormatException {
@@ -758,7 +774,7 @@ Future<void> runAirlockService({
   required DecidesActionsAndWritesToTheLogbook airlock,
   required bool proposalsEnabled,
   required EntryIndex entryIndex,
-  required Future<void> Function(AirlockRefusalOfUndecidedEntry refusal)
+  required Future<void> Function(FlightDirectorRefusalOfUndecidedEntry refusal)
   writeRefusal,
   required Future<void> Function(String line) writeLogbookEntry,
   required Future<bool> Function({
@@ -773,39 +789,51 @@ Future<void> runAirlockService({
     TrajectoryAddress? at,
     TrajectoryMakeup makeup,
     EntryId admission,
-    ReplyEndpoint? replyEndpoint,
+    PostEndpoint? postEndpoint,
   )?
   onTrajectoryStarted,
   void Function(RulesVersion? version)? onRulesVersion,
   void Function(TrajectoryId trajectory, CallChoiceDecision decision)?
   onCallSettingsChosen,
-  required Future<EntryId> Function(AirlockAllowedCallSettingsChoice allowed)
+  required Future<EntryId> Function(
+    FlightDirectorAllowedCallSettingsChoice allowed,
+  )
   writeAllowedCallSettingsChoice,
-  required Future<void> Function(AirlockRefusedCallSettingsChoice refused)
+  required Future<void> Function(
+    FlightDirectorRefusedCallSettingsChoice refused,
+  )
   writeRefusedCallSettingsChoice,
+  void Function(ProgramDriverUser user, ProgramsFolder folder)?
+  onProgramDriverServing,
+  required Agency agency,
   required ModelDriver? Function(ModelSignInName signIn) modelDriverOf,
-  required ReadRuling Function(TrajectoryId trajectory, Reads reach) onRead,
-  required WriteRuling Function(TrajectoryId trajectory, Writes reach) onWrite,
-  required StartRuling Function(TrajectoryId trajectory, Starts reach) onStart,
+  required ReadRuling Function(TrajectoryId trajectory, RelativePath path)
+  onRead,
+  required WriteRuling Function(TrajectoryId trajectory, WriteAction action)
+  onWrite,
+  required RunRuling Function(
+    TrajectoryId trajectory,
+    Suit suit,
+    RunAction action,
+  )
+  onRun,
   required WebRequestsRuling Function(
     TrajectoryId trajectory,
-    MakesWebRequests reach,
+    MakeWebRequestsAction action,
   )
   onWebRequests,
-  required FetchRuling Function(TrajectoryId trajectory, FetchesFromWeb reach)
+  required FetchRuling Function(TrajectoryId trajectory, FetchAction action)
   onFetch,
   required ModelCallRuling Function(
     TrajectoryId trajectory,
-    CallsTheModel reach,
+    AskTheModelAction action,
+    EntriesReadFromTrajectory entries,
   )
   onModelCall,
-  required ReplyRuling Function(
-    TrajectoryId trajectory,
-    RepliesToOwnConversation reach,
-  )
-  onReply,
-  WritesReplyRequests<RepliesUnderWebAddress>? webAddressReplies,
-  PinnedBodyReplyWriters? pinnedBodyReplies,
+  required PostRuling Function(TrajectoryId trajectory, PostAction action)
+  onPost,
+  WritesPostRequests<PostsUnderWebAddress>? webAddressPosts,
+  PinnedBodyPostWriters? pinnedBodyPosts,
   Stream<void> drainOn = const _WatchesProcessSigterm(),
   Duration allowValidFor = const Duration(minutes: 5),
   DateTime Function() now = _readTheSystemClock,
@@ -813,7 +841,13 @@ Future<void> runAirlockService({
 }) async {
   final rulesOf = <TrajectoryId, TrajectoryMakeup>{};
   final suitOf = <TrajectoryId, Suit>{};
-  final replyEndpointOf = <TrajectoryId, ReplyEndpoint?>{};
+  final postEndpointOf = <TrajectoryId, PostEndpoint?>{};
+
+  // Each trajectory's model-request and model-request-piece entries, as the
+  // logbook stores them, read from that trajectory's own chain: what a
+  // model call on it is checked against, so an entry another trajectory
+  // holds is never sent with it.
+  final modelRequestEntriesOf = <TrajectoryId, List<Uint8List>>{};
   final trajectories = <TrajectoryId, Trajectory>{};
   final answered = <EntryId>{};
   final buffered = <_Buffered>[];
@@ -867,7 +901,7 @@ Future<void> runAirlockService({
   // each trajectory's own conversation address, duplicated from what
   // [onTrajectoryStarted] already reports, since [GrantsReaches] keeps
   // its own copy privately and judging needs one here too.
-  final admittedEventOf = <ObjectId, TrajectoryId>{};
+  final admittedEventOf = <DeliveryItem, TrajectoryId>{};
   final atOf = <TrajectoryId, TrajectoryAddress?>{};
 
   // The newest `rules-version` this service has read, the same value
@@ -901,9 +935,9 @@ Future<void> runAirlockService({
 
   // Judges [choice] (named [entry] by its own logbook id, admitted onto
   // [trajectoryId]) against [currentRulesVersion]: allowed under a
-  // [ChoiceAllowed] row, written as [AirlockAllowedCallSettingsChoice]
+  // [ChoiceAllowed] row, written as [FlightDirectorAllowedCallSettingsChoice]
   // and noted as the trajectory's newest allowed choice; refused
-  // otherwise, written as [AirlockRefusedCallSettingsChoice] and
+  // otherwise, written as [FlightDirectorRefusedCallSettingsChoice] and
   // changing nothing else. Adds [entry] to [judgedChoices] synchronously,
   // before either write: two live deliveries of the same entry, arriving
   // before its own echo comes back off the subscription, must not judge
@@ -918,7 +952,7 @@ Future<void> runAirlockService({
     final rulesVersion = currentRulesVersion;
     if (rulesVersion == null) {
       await writeRefusedCallSettingsChoice(
-        AirlockRefusedCallSettingsChoice(
+        FlightDirectorRefusedCallSettingsChoice(
           trajectoryId: trajectoryId,
           choice: entry,
           chooser: choice.chooser,
@@ -938,7 +972,7 @@ Future<void> runAirlockService({
         person: final person,
         version: final version,
       ):
-        final allowed = AirlockAllowedCallSettingsChoice(
+        final allowed = FlightDirectorAllowedCallSettingsChoice(
           trajectoryId: trajectoryId,
           choice: entry,
           chooser: choice.chooser,
@@ -955,7 +989,7 @@ Future<void> runAirlockService({
         ));
       case ChooserOnNoList(:final version):
         await writeRefusedCallSettingsChoice(
-          AirlockRefusedCallSettingsChoice(
+          FlightDirectorRefusedCallSettingsChoice(
             trajectoryId: trajectoryId,
             choice: entry,
             chooser: choice.chooser,
@@ -964,7 +998,7 @@ Future<void> runAirlockService({
         );
       case NoRowCoversChoice(person: final person, version: final version):
         await writeRefusedCallSettingsChoice(
-          AirlockRefusedCallSettingsChoice(
+          FlightDirectorRefusedCallSettingsChoice(
             trajectoryId: trajectoryId,
             choice: entry,
             chooser: choice.chooser,
@@ -997,11 +1031,11 @@ Future<void> runAirlockService({
   // Choices whose event has no admission yet, by event. The choice names
   // only its event, and the admission can follow it in the log.
   final choicesAwaitingAdmission =
-      <ObjectId, List<({EntryId entry, CallSettingsChosen choice})>>{};
+      <DeliveryItem, List<({EntryId entry, CallSettingsChosen choice})>>{};
 
   // [event] is admitted onto [trajectoryId]: every choice held for it is
   // taken now, in the order it arrived.
-  Future<void> admit(ObjectId event, TrajectoryId trajectoryId) async {
+  Future<void> admit(DeliveryItem event, TrajectoryId trajectoryId) async {
     admittedEventOf[event] = trajectoryId;
     final held = choicesAwaitingAdmission.remove(event);
     if (held == null) return;
@@ -1040,7 +1074,7 @@ Future<void> runAirlockService({
     final dead = deadTrajectory[entry.trajectory];
     if (dead != null) {
       await writeRefusal(
-        AirlockRefusalOfUndecidedEntry.onTrajectoryNeverDecided(
+        FlightDirectorRefusalOfUndecidedEntry.onTrajectoryNeverDecided(
           entry.recorded,
           dead,
         ),
@@ -1056,13 +1090,13 @@ Future<void> runAirlockService({
       awaitingTrajectory.putIfAbsent(entry.trajectory, () => []).add(entry);
       return;
     }
-    final record = (
+    final TrajectoryOnRecord record = (
       id: entry.trajectory,
       suit: trajectory.suit,
-      reply: _replyEndpointWithWriter(
-        replyEndpointOf[entry.trajectory],
-        webAddressReplies,
-        pinnedBodyReplies,
+      post: _postEndpointWithWriter(
+        postEndpointOf[entry.trajectory],
+        webAddressPosts,
+        pinnedBodyPosts,
       ),
     );
     switch (ProposalToDecide.read(entry.recorded, record)) {
@@ -1070,12 +1104,12 @@ Future<void> runAirlockService({
         say('${notAProposal.id.hex}: proposal unreadable: ${notAProposal.why}');
         await writeRefusal(notAProposal.refused());
       case final ProposalToDecide proposal:
-        // Deciding draws a reply through its writer, which reads
+        // Deciding draws a post through its writer, which reads
         // model-written text. A throw there must refuse this proposal:
         // left uncaught it stops the service before anything is written,
         // and the restart reconsiders the same proposal and throws again.
-        AirlockDecisionOnAction? decidedOrNull(
-          AirlockDecisionOnAction Function() decide,
+        FlightDirectorDecisionOnAction? decidedOrNull(
+          FlightDirectorDecisionOnAction Function() decide,
         ) {
           try {
             return decide();
@@ -1087,18 +1121,26 @@ Future<void> runAirlockService({
 
         final decided = decidedOrNull(
           () => proposal.decided(
+            agency: agency,
             validUntil: now().toUtc().add(allowValidFor),
             // Nothing yet tracks which entries on the trajectory's chain
             // block a change, so nothing is ever blocked.
             blocked: const <BlockingEntry>{},
             modelDriverOf: modelDriverOf,
-            onRead: (reach) => onRead(entry.trajectory, reach),
-            onWrite: (reach) => onWrite(entry.trajectory, reach),
-            onStart: (reach) => onStart(entry.trajectory, reach),
-            onWebRequests: (reach) => onWebRequests(entry.trajectory, reach),
-            onFetch: (reach) => onFetch(entry.trajectory, reach),
-            onModelCall: (reach) => onModelCall(entry.trajectory, reach),
-            onReply: (reach) => onReply(entry.trajectory, reach),
+            onRead: (path) => onRead(entry.trajectory, path),
+            onWrite: (action) => onWrite(entry.trajectory, action),
+            onRun: (action) => onRun(entry.trajectory, trajectory.suit, action),
+            onWebRequests: (action) => onWebRequests(entry.trajectory, action),
+            onFetch: (action) => onFetch(entry.trajectory, action),
+            onModelCall: (action) => onModelCall(
+              entry.trajectory,
+              action,
+              EntriesReadFromTrajectory(
+                entry.trajectory,
+                modelRequestEntriesOf[entry.trajectory] ?? const [],
+              ),
+            ),
+            onPost: (action) => onPost(entry.trajectory, action),
           ),
         );
         if (decided == null) {
@@ -1135,16 +1177,17 @@ Future<void> runAirlockService({
             // reason.
             final denied = decidedOrNull(
               () => proposal.decided(
+                agency: agency,
                 validUntil: now().toUtc(),
                 blocked: const <BlockingEntry>{},
                 modelDriverOf: modelDriverOf,
                 onRead: (_) => Refuse(RefusedByRules(why)),
                 onWrite: (_) => Refuse(RefusedByRules(why)),
-                onStart: (_) => Refuse(RefusedByRules(why)),
+                onRun: (_) => Refuse(RefusedByRules(why)),
                 onWebRequests: (_) => Refuse(RefusedByRules(why)),
                 onFetch: (_) => Refuse(RefusedByRules(why)),
                 onModelCall: (_) => Refuse(RefusedByRules(why)),
-                onReply: (_) => Refuse(RefusedByRules(why)),
+                onPost: (_) => Refuse(RefusedByRules(why)),
               ),
             );
             final deniedWritten = switch (denied) {
@@ -1238,7 +1281,7 @@ Future<void> runAirlockService({
     for (final entry in waiting) {
       say('${entry.id.hex}: ${because.why}, refusing');
       await writeRefusal(
-        AirlockRefusalOfUndecidedEntry.onTrajectoryNeverDecided(
+        FlightDirectorRefusalOfUndecidedEntry.onTrajectoryNeverDecided(
           entry.recorded,
           because,
         ),
@@ -1347,10 +1390,10 @@ Future<void> runAirlockService({
               address: final address,
               containingAddress: final containingAddress,
               trajectoryMakeup: final makeup,
-              replyEndpoint: final replyEndpoint,
+              postEndpoint: final postEndpoint,
             ):
               rulesOf[trajectoryId] = makeup;
-              replyEndpointOf[trajectoryId] = replyEndpoint;
+              postEndpointOf[trajectoryId] = postEndpoint;
               final at = (
                 address: address,
                 containingAddress: containingAddress,
@@ -1361,7 +1404,7 @@ Future<void> runAirlockService({
                 at,
                 makeup,
                 entryId,
-                replyEndpoint,
+                postEndpoint,
               );
               await admit(event, trajectoryId);
               if (build(trajectoryId) != null) {
@@ -1447,7 +1490,7 @@ Future<void> runAirlockService({
 
         case Entry(:final kind, :final id, :final body)
             when kind == _assignedKind:
-          final assigned = _decodeAssigned(body);
+          final assigned = UsersAssignedToTrajectory.parse(body);
           if (assigned == null) {
             final line = '${id.hex}: not a users-assigned-to-trajectory entry';
             say(line);
@@ -1680,6 +1723,39 @@ Future<void> runAirlockService({
             await considerUnlessAnswered(entry);
           } else {
             buffered.add(entry);
+          }
+
+        case Entry(:final kind, :final trajectory, recorded: final recorded)
+            when kind == _modelRequestKind || kind == _modelRequestPieceKind:
+          // Kept only when the logbook says whose chain it is on: a model
+          // call on a trajectory is checked against these alone.
+          if (trajectory != null) {
+            modelRequestEntriesOf
+                .putIfAbsent(trajectory, () => [])
+                .add(recorded);
+          }
+
+        case Entry(:final kind, :final id, :final body)
+            when kind == _servingKind:
+          // The logbook takes a serving entry only from a user of the driver
+          // its head names, so a program driver's folder is its own.
+          final DriverProcessServing serving;
+          try {
+            serving = DriverProcessServing.fromEntryBody(body);
+          } on FormatException catch (e) {
+            final line = '${id.hex}: driver-process-serving unreadable: $e';
+            say(line);
+            await writeLogbookEntry(line);
+            break;
+          }
+          switch (serving) {
+            case ProgramDriverProcessServing(
+              :final user,
+              :final programsFolder,
+            ):
+              onProgramDriverServing?.call(user, programsFolder);
+            case OtherDriverProcessServing():
+              break;
           }
 
         case Entry():

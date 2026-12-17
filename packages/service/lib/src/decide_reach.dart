@@ -22,7 +22,7 @@ import 'package:is_program_request_vocabulary/is_program_request_vocabulary.dart
 import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart'
     show RelativePath;
 import 'package:is_trajectory_os_user_vocabulary/is_trajectory_os_user_vocabulary.dart'
-    show Suit;
+    show Agency, ProgramDriverUser, Suit;
 import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart'
     show ProposedRequest, RedirectRule, ResponseBodyRule;
 
@@ -53,8 +53,12 @@ final class GrantsReaches {
   /// own process's OS user, a model call's sign-in goes out through,
   /// read by `bin/flight_director_service.dart` from
   /// `FLIGHT_DIRECTOR_MODEL_DRIVER_USERS`.
-  GrantsReaches({this._modelDriversBySignIn = const {}});
+  ///
+  /// [agency] is the flight director's own: only its program drivers say
+  /// where a suit's programs are.
+  GrantsReaches({required this._agency, this._modelDriversBySignIn = const {}});
 
+  final Agency _agency;
   final Map<ModelSignInName, ModelDriver> _modelDriversBySignIn;
   final _atOf = <TrajectoryId, TrajectoryAddress?>{};
   final _makeupOf = <TrajectoryId, TrajectoryMakeup>{};
@@ -91,10 +95,12 @@ final class GrantsReaches {
     _newestAllowedChoiceOf[trajectory] = decision;
   }
 
-  /// [suit]'s program driver serves programs from [folder], as its newest
-  /// serving entry says.
-  void noteProgramsFolder(Suit suit, ProgramsFolder folder) {
-    _programsFolderOf[suit] = folder;
+  /// [user]'s program driver serves programs from [folder], as its newest
+  /// serving entry says. Another agency's driver is ignored: deciding denies
+  /// every proposal on its suits.
+  void noteProgramDriverServing(ProgramDriverUser user, ProgramsFolder folder) {
+    if (user.agency != _agency) return;
+    _programsFolderOf[user.suit] = folder;
   }
 
   ModelDriver? modelDriverOf(ModelSignInName signIn) =>
@@ -258,13 +264,7 @@ FetchRuling _grantFetch(
   at: at,
 )) {
   null => Refuse(NoRowCovers(rules: rulesVersion.entry)),
-  (
-    :final row,
-    version: _,
-    :final redirects,
-    redirectRows: _,
-    :final keeps,
-  ) =>
+  (:final row, version: _, :final redirects, redirectRows: _, :final keeps) =>
     GrantFetch(
       rule: redirects,
       keeps: keeps,
