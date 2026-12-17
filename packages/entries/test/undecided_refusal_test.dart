@@ -140,6 +140,7 @@ void main() {
             FlightDirectorDecisionOnAction.readForDriver(
               make().toEntryBody(),
               driver,
+              wornBy: record.id,
             ),
             isA<NotForThisDriver>(),
           );

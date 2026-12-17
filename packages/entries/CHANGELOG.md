@@ -18,3 +18,7 @@
   given, with no PATH search.
 - `Suit` comes from `is_trajectory_os_user_vocabulary`, and `Args` from
   `is_program_request_vocabulary` 0.7 through `Args.parse`.
+- `readForDriver` takes the trajectory now wearing the driver's suit,
+  `wornBy`, and an allow to the driver decided on any other trajectory
+  is `NotForThisWearing`: it was decided under that wearing's terms, such
+  as its network, so it is never carried out in another.

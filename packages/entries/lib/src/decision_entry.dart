@@ -285,10 +285,13 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
     ),
   ).encode();
 
-  /// [body] read by a process serving [driver]: [ForThisDriver] with the
-  /// allow when it is addressed to [driver], and [NotForThisDriver] for a
-  /// deny, a refusal or an allow addressed to another driver, which the
-  /// driver skips.
+  /// [body] read by a process serving [driver] during the wearing of
+  /// trajectory [wornBy]: [ForThisDriver] with the allow when it is
+  /// addressed to [driver] and was decided on [wornBy]; [NotForThisDriver]
+  /// for a deny, a refusal or an allow addressed to another driver; and
+  /// [NotForThisWearing] for an allow to [driver] decided on another
+  /// trajectory, whose suit was worn under other terms. The driver skips
+  /// both.
   ///
   /// Who it is for is read from the head alone, before the JSON after it,
   /// so an entry for another driver is skipped however its JSON reads.
@@ -296,9 +299,10 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
   /// read, or the entry is for [driver] and malformed.
   static ReadForDriver readForDriver(
     Uint8List body,
-    Driver driver, [
+    Driver driver, {
+    required TrajectoryId wornBy,
     String field = 'decided',
-  ]) {
+  }) {
     final parsed = _decisionBody(body, field);
     switch (parsed.head) {
       case DenyHead():
@@ -309,6 +313,12 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
         break;
     }
     return switch (_readEntry(parsed, field)) {
+      FlightDirectorDecisionOnAction(
+        decision: final Allow<Object> allow,
+        :final trajectoryId,
+      )
+          when allow.driver.name == driver.name && trajectoryId != wornBy =>
+        NotForThisWearing._(trajectoryId),
       FlightDirectorDecisionOnAction(decision: final Allow<Object> allow) &&
               final entry
           when allow.driver.name == driver.name =>
@@ -392,6 +402,15 @@ final class ForThisDriver extends ReadForDriver {
 /// this driver.
 final class NotForThisDriver extends ReadForDriver {
   const NotForThisDriver._();
+}
+
+/// An allow addressed to the reading driver but decided on [decidedFor],
+/// not the trajectory now wearing its suit: decided under that wearing's
+/// terms, such as its network, so not to be carried out in this one.
+final class NotForThisWearing extends ReadForDriver {
+  const NotForThisWearing._(this.decidedFor);
+
+  final TrajectoryId decidedFor;
 }
 
 /// [action], by name, for [FlightDirectorDecisionOnAction.describe].
