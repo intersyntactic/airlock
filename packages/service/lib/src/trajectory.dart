@@ -1,22 +1,27 @@
 /// One agent's own trajectory, and what writes its decided actions to the
-/// logbook. Deciding is `is_airlock_api`'s [ProposalToDecide.decided];
+/// logbook. Deciding is [ProposalToDecide.decided];
 /// carrying an allow out is the work of the driver that takes it from the
-/// logbook. The airlock never runs one itself.
+/// logbook. The flight director never runs one itself.
 library;
 
 import 'dart:async';
 
-import 'package:is_airlock_api/is_airlock_api.dart';
-import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart';
+import 'package:is_conversation_vocabulary/is_conversation_vocabulary.dart'
+    show PostsWithPinnedBodyFields, WritesPinnedBodyPostRequests;
+import 'package:is_flight_director_deciding/is_flight_director_deciding.dart'
+    show ProposalToDecide;
+import 'package:is_flight_director_entries/is_flight_director_entries.dart'
+    show FlightDirectorDecisionOnAction;
+import 'package:is_node_vocabulary/is_node_vocabulary.dart' show TrajectoryId;
 import 'package:is_outcome_vocabulary/is_outcome_vocabulary.dart';
-import 'package:is_pool_user_vocabulary/is_pool_user_vocabulary.dart' show Suit;
-import 'package:is_shapes/is_shapes.dart' show TrajectoryId;
+import 'package:is_trajectory_os_user_vocabulary/is_trajectory_os_user_vocabulary.dart'
+    show Suit;
 import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart'
     show Origin, WebPath;
 
-import 'airlock.dart' show DecisionKept, DecisionWrite, DenyKept;
+import 'flight_director.dart' show DecisionKept, DecisionWrite, DenyKept;
 
-/// Writes what the airlock decided about an action, and how a decision with
+/// Writes what the flight director decided about an action, and how a decision with
 /// no driver's answer ended, to the logbook.
 abstract interface class DecidesActionsAndWritesToTheLogbook {
   /// Keeps [decision] in the logbook, returning the entry it is kept as. A
@@ -24,7 +29,7 @@ abstract interface class DecidesActionsAndWritesToTheLogbook {
   ///
   /// Returns why not instead when the logbook will never keep this
   /// decision. Any other error thrown here ends the call.
-  Future<DecisionWrite> writeDecision(AirlockDecisionOnAction decision);
+  Future<DecisionWrite> writeDecision(FlightDirectorDecisionOnAction decision);
 
   /// Answers [denied]'s proposal with its deny's [NothingRan], extending
   /// the entry the deny was kept as. Returns the outcome once it is kept;
@@ -65,7 +70,7 @@ enum DecisionNotKept {
 /// [suit] is the OS user its programs and file actions run as, which
 /// deciding binds into each allow for that suit's driver.
 final class Trajectory {
-  Trajectory({required this.id, required this._airlock, required this.suit});
+  Trajectory({required this.id, required this._writer, required this.suit});
 
   /// Names this trajectory in every entry written for it.
   final TrajectoryId id;
@@ -74,37 +79,36 @@ final class Trajectory {
   /// path, kept for the path's life.
   final Suit suit;
 
-  final DecidesActionsAndWritesToTheLogbook _airlock;
-  final _decisions = StreamController<AirlockDecisionOnAction>.broadcast(
+  final DecidesActionsAndWritesToTheLogbook _writer;
+  final _decisions = StreamController<FlightDirectorDecisionOnAction>.broadcast(
     sync: true,
   );
   final _results =
       StreamController<
-        ({AirlockDecisionOnAction decision, Outcome<Object> result})
+        ({FlightDirectorDecisionOnAction decision, Outcome<Object> result})
       >.broadcast(sync: true);
 
   /// Each decision once the logbook has kept it.
-  Stream<AirlockDecisionOnAction> get decisions => _decisions.stream;
+  Stream<FlightDirectorDecisionOnAction> get decisions => _decisions.stream;
 
   /// Each deny's outcome once the logbook has kept it, with the decision it
   /// follows. An allow's outcome is written by the driver that takes it,
-  /// or by the airlock once it expires untaken, so it never appears here.
-  Stream<({AirlockDecisionOnAction decision, Outcome<Object> result})>
+  /// or by the flight director once it expires untaken, so it never appears here.
+  Stream<({FlightDirectorDecisionOnAction decision, Outcome<Object> result})>
   get results => _results.stream;
 
-  /// [decided], already decided by `is_airlock_api`'s
-  /// [ProposalToDecide.decided], written to the logbook. A deny is
+  /// [decided], already decided by [ProposalToDecide.decided], written to the logbook. A deny is
   /// answered here with [NothingRan]. An allow is left for its driver to
   /// take; the caller expires it if none does, extending the entry it was
   /// kept as.
   ///
   /// Returns what the logbook made of [decided]; when it refused it,
   /// nothing more is written.
-  Future<DecisionWrite> consider(AirlockDecisionOnAction decided) async {
-    final written = await _airlock.writeDecision(decided);
+  Future<DecisionWrite> consider(FlightDirectorDecisionOnAction decided) async {
+    final written = await _writer.writeDecision(decided);
     if (written is DecisionKept) _decisions.add(decided);
     if (written case final DenyKept denied) {
-      if (await _airlock.answerDeny(denied) case final result?) {
+      if (await _writer.answerDeny(denied) case final result?) {
         _results.add((decision: decided, result: result));
       }
     }
@@ -112,34 +116,34 @@ final class Trajectory {
   }
 }
 
-/// [writers], each claiming the addresses it writes replies to, so the
-/// airlock can pick the one writer for a [RepliesWithPinnedBodyFields]
+/// [writers], each claiming the addresses it writes posts to, so the
+/// flight director can pick the one writer for a [PostsWithPinnedBodyFields]
 /// endpoint by its origin and path — several services can share this
 /// endpoint kind (Slack's and WhatsApp's both pin fields in the body,
 /// never the address).
-final class PinnedBodyReplyWriters {
-  const PinnedBodyReplyWriters._(this._byAddress);
+final class PinnedBodyPostWriters {
+  const PinnedBodyPostWriters._(this._byAddress);
 
-  final Map<({Origin origin, WebPath path}), WritesPinnedBodyReplyRequests>
+  final Map<({Origin origin, WebPath path}), WritesPinnedBodyPostRequests>
   _byAddress;
 
   /// [writers] indexed by address; null when two name the same one, since
-  /// the airlock then has no way to pick between them.
-  static PinnedBodyReplyWriters? of(
-    Iterable<WritesPinnedBodyReplyRequests> writers,
+  /// the flight director then has no way to pick between them.
+  static PinnedBodyPostWriters? of(
+    Iterable<WritesPinnedBodyPostRequests> writers,
   ) {
     final byAddress =
-        <({Origin origin, WebPath path}), WritesPinnedBodyReplyRequests>{};
+        <({Origin origin, WebPath path}), WritesPinnedBodyPostRequests>{};
     for (final writer in writers) {
       for (final address in writer.addresses) {
         if (byAddress.containsKey(address)) return null;
         byAddress[address] = writer;
       }
     }
-    return PinnedBodyReplyWriters._(byAddress);
+    return PinnedBodyPostWriters._(byAddress);
   }
 
   /// The writer for [to], when one claims its address; null otherwise.
-  WritesPinnedBodyReplyRequests? writerFor(RepliesWithPinnedBodyFields to) =>
+  WritesPinnedBodyPostRequests? writerFor(PostsWithPinnedBodyFields to) =>
       _byAddress[(origin: to.origin, path: to.path)];
 }

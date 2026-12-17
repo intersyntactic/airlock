@@ -2,20 +2,24 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
-import 'package:is_flight_director_service/is_flight_director_service.dart';
+import 'package:is_action_vocabulary/is_action_vocabulary.dart' show ReadAction;
 import 'package:is_content_id/is_content_id.dart' show ObjectId;
-import 'package:is_logbook_format/is_logbook_format.dart'
+import 'package:is_flight_director_service/is_flight_director_service.dart';
+import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart'
     show
+        Kind,
         RefusalWithoutDetail,
         RefusedDecidedAgain,
         RefusedMissionEnded,
         RefusedTrajectoryClosed,
         RefusedUnknown,
-        RefusedWithoutDetail;
-import 'package:is_shapes/is_shapes.dart' show EntryId;
+        RefusedWithoutDetail,
+        SenderWritableKind;
+import 'package:is_node_vocabulary/is_node_vocabulary.dart'
+    show EntryId, TrajectoryId;
 import 'package:test/test.dart';
 
-import 'fake_ids.dart';
+import 'fixtures.dart';
 
 /// A [SendsToTheLogbook] that runs [_script] one entry per call — an
 /// [Exception] to throw, or an id to return — so a test can make a
@@ -28,7 +32,7 @@ final class _ScriptedLogbook implements SendsToTheLogbook {
 
   @override
   Future<ObjectId> send(
-    String kind,
+    SenderWritableKind kind,
     Uint8List body, {
     ObjectId? previous,
   }) async {
@@ -43,10 +47,15 @@ final class _ScriptedLogbook implements SendsToTheLogbook {
 final class _RecordingLogbook extends _ScriptedLogbook {
   _RecordingLogbook(super._script);
 
-  final sent = <({String kind, Uint8List body, ObjectId? previous})>[];
+  final sent =
+      <({SenderWritableKind kind, Uint8List body, ObjectId? previous})>[];
 
   @override
-  Future<ObjectId> send(String kind, Uint8List body, {ObjectId? previous}) {
+  Future<ObjectId> send(
+    SenderWritableKind kind,
+    Uint8List body, {
+    ObjectId? previous,
+  }) {
     sent.add((kind: kind, body: body, previous: previous));
     return super.send(kind, body, previous: previous);
   }
@@ -54,42 +63,41 @@ final class _RecordingLogbook extends _ScriptedLogbook {
 
 ObjectId _id(String seed) => ObjectId.of(Uint8List.fromList(seed.codeUnits));
 
-Never _unexpected(Reach _) => throw StateError('only a read is proposed here');
+Never _unexpected(Object? _) =>
+    throw StateError('only a read is proposed here');
 
-/// A refused read, decided the one way a decision is made: [Airlock.answerDeny]
-/// only needs a deny [Airlock.writeDecision] already kept.
-final _storedRequest = Uint8List.fromList(
-  utf8.encode(
-    '${ActionProposedByAgentLoop.kind}\n-\n'
-    '${jsonEncode({
-      'program': 'read',
-      'place': [0, 0, 0],
-      'input': 'notes.txt',
-    })}',
-  ),
+/// A refused read, decided the one way a decision is made: [FlightDirectorEntryWriter.answerDeny]
+/// only needs a deny [FlightDirectorEntryWriter.writeDecision] already kept.
+final _readAction = ReadAction(RelativePath.parse('notes.txt')!);
+
+final _storedRequest = proposalEntry(
+  _id('assigned'),
+  null,
+  action: _readAction,
+).recorded;
+
+final TrajectoryOnRecord _record = (
+  id: TrajectoryId.startedBy(EntryId.parse(_id('trajectory').hex)!),
+  suit: suitNumbered(1),
+  post: null,
 );
 
-final _record = (
-  id: fakeTrajectoryId(Uint8List.fromList('trajectory'.codeUnits)),
-  suit: Suit.parse('suit-1')!,
-  reply: null,
-);
-
-AirlockDecisionOnAction _decided({
+FlightDirectorDecisionOnAction _decided({
   ReadRuling ruling = const Refuse(RefusedByRules('test')),
 }) {
   return switch (ProposalToDecide.read(_storedRequest, _record)) {
     final ProposalToDecide proposal => proposal.decided(
+      agency: testAgency,
       validUntil: DateTime.utc(2100),
       blocked: const <BlockingEntry>{},
       modelDriverOf: (_) => null,
       onRead: (_) => ruling,
       onWrite: _unexpected,
-      onStart: _unexpected,
+      onRun: _unexpected,
       onWebRequests: _unexpected,
       onFetch: _unexpected,
       onModelCall: _unexpected,
-      onReply: _unexpected,
+      onPost: _unexpected,
     ),
     NotAProposalToDecide(:final why) => throw StateError(why),
   };
@@ -110,7 +118,7 @@ DenyKept _denied(DecisionWrite written) => switch (written) {
 };
 
 void main() {
-  group('Airlock.answerDeny, retrying a failed write', () {
+  group('FlightDirectorEntryWriter.answerDeny, retrying a failed write', () {
     test('retries a LogbookFailed write with backoff until it succeeds, '
         'without ever throwing', () async {
       final sleeps = <Duration>[];
@@ -120,12 +128,12 @@ void main() {
         const LogbookFailed('socket unreachable'),
         _id('result'), // the retry that finally lands
       ]);
-      final airlock = Airlock(
+      final writer = FlightDirectorEntryWriter(
         logbook,
         sleep: (duration) async => sleeps.add(duration),
       );
 
-      await airlock.answerDeny(_denied(await airlock.writeDecision(_decision)));
+      await writer.answerDeny(_denied(await writer.writeDecision(_decision)));
 
       expect(logbook.calls, 4);
       expect(sleeps.length, 2);
@@ -142,15 +150,15 @@ void main() {
             RefusedWithoutDetail(RefusalWithoutDetail.notOwner),
           ),
         ]);
-        final airlock = Airlock(
+        final writer = FlightDirectorEntryWriter(
           logbook,
           sleep: (duration) async => sleeps.add(duration),
         );
 
-        final denied = _denied(await airlock.writeDecision(_decision));
+        final denied = _denied(await writer.writeDecision(_decision));
 
         await expectLater(
-          airlock.answerDeny(denied),
+          writer.answerDeny(denied),
           throwsA(isA<LogbookRefused>()),
         );
         expect(logbook.calls, 2);
@@ -167,10 +175,10 @@ void main() {
         ),
         _id('small outcome'),
       ]);
-      final airlock = Airlock(logbook);
+      final writer = FlightDirectorEntryWriter(logbook);
 
-      final kept = await airlock.answerDeny(
-        _denied(await airlock.writeDecision(_decision)),
+      final kept = await writer.answerDeny(
+        _denied(await writer.writeDecision(_decision)),
       );
 
       expect(kept, isNull, reason: 'the deny reason itself was not kept');
@@ -178,7 +186,7 @@ void main() {
       final instead = logbook.sent.last;
       expect(instead.previous, _id('decision'));
       final outcome = readOutcomeOfProposedAction(utf8.decode(instead.body));
-      expect(Program.read.outcomeFromJson(outcome!.result), isA<NothingRan>());
+      expect(_readAction.outcomeFromJson(outcome!.result), isA<NothingRan>());
     });
 
     test('returns false when another outcome answered first', () async {
@@ -186,23 +194,23 @@ void main() {
         _id('decision'),
         LogbookNotTip(_id('decision')),
       ]);
-      final airlock = Airlock(logbook);
-      final denied = _denied(await airlock.writeDecision(_decision));
-      expect(await airlock.answerDeny(denied), isNull);
+      final writer = FlightDirectorEntryWriter(logbook);
+      final denied = _denied(await writer.writeDecision(_decision));
+      expect(await writer.answerDeny(denied), isNull);
     });
   });
 
-  group('Airlock.writeOutcomeExtending, expiring an untaken allow', () {
+  group('FlightDirectorEntryWriter.writeOutcomeExtending, expiring an untaken allow', () {
     test(
       'answers an untaken allow NothingRan, extending its decision',
       () async {
         final logbook = _RecordingLogbook([_id('decision'), _id('expired')]);
         final decision = _decided(ruling: const GrantRead(by: null));
-        final airlock = Airlock(logbook);
+        final writer = FlightDirectorEntryWriter(logbook);
 
-        final kept = _kept(await airlock.writeDecision(decision));
+        final kept = _kept(await writer.writeDecision(decision));
         expect(
-          await airlock.writeOutcomeExtending(
+          await writer.writeOutcomeExtending(
             proposed: decision.proposed,
             extending: kept,
             result: allowExpired,
@@ -211,12 +219,12 @@ void main() {
         );
 
         final expired = logbook.sent.last;
-        expect(expired.kind, outcomeOfProposedActionKind);
+        expect(expired.kind, Kind.outcomeOfProposedAction);
         expect(expired.previous, _id('decision'));
         final outcome = readOutcomeOfProposedAction(utf8.decode(expired.body));
         expect(outcome!.proposed, decision.proposed);
         expect(
-          Program.read.outcomeFromJson(outcome.result),
+          _readAction.outcomeFromJson(outcome.result),
           isA<NothingRan>().having((n) => n.why, 'why', allowExpired.why),
         );
       },
@@ -230,9 +238,9 @@ void main() {
         _id('expired'),
       ]);
       final decision = _decided(ruling: const GrantRead(by: null));
-      final airlock = Airlock(logbook);
-      final kept = _kept(await airlock.writeDecision(decision));
-      Future<bool> expire() => airlock.writeOutcomeExtending(
+      final writer = FlightDirectorEntryWriter(logbook);
+      final kept = _kept(await writer.writeDecision(decision));
+      Future<bool> expire() => writer.writeOutcomeExtending(
         proposed: decision.proposed,
         extending: kept,
         result: allowExpired,
@@ -254,9 +262,9 @@ void main() {
     });
   });
 
-  group('Airlock.writeDecision, refused', () {
-    Airlock airlockAnswering(Object answer) =>
-        Airlock(_ScriptedLogbook([answer]));
+  group('FlightDirectorEntryWriter.writeDecision, refused', () {
+    FlightDirectorEntryWriter writerAnswering(Object answer) =>
+        FlightDirectorEntryWriter(_ScriptedLogbook([answer]));
 
     for (final (refusal, notKept) in [
       (RefusedDecidedAgain(_id('proposal')), DecisionNotKept.decidedElsewhere),
@@ -276,7 +284,7 @@ void main() {
     ]) {
       test('returns ${notKept.name} for ${refusal.why.split(' ').first} '
           'rather than throwing', () async {
-        final returned = await airlockAnswering(LogbookRefused(refusal))
+        final returned = await writerAnswering(LogbookRefused(refusal))
             .writeDecision(_decision);
         expect(
           returned,
@@ -288,7 +296,7 @@ void main() {
     test('throws any other refusal: it is wrong for every proposal, not '
         'just this one', () async {
       await expectLater(
-        airlockAnswering(
+        writerAnswering(
           const LogbookRefused(
             RefusedWithoutDetail(RefusalWithoutDetail.notOwner),
           ),
@@ -298,7 +306,7 @@ void main() {
     });
   });
 
-  group('Airlock.writeOutcomeExtending', () {
+  group('FlightDirectorEntryWriter.writeOutcomeExtending', () {
     test('retries a failed write until it lands: a dark logbook is not an '
         'answer from elsewhere', () async {
       final sleeps = <Duration>[];
@@ -306,7 +314,7 @@ void main() {
         const LogbookFailed('socket unreachable'),
         _id('outcome'),
       ]);
-      await Airlock(
+      await FlightDirectorEntryWriter(
         logbook,
         sleep: (duration) async => sleeps.add(duration),
       ).writeOutcomeExtending(
@@ -320,8 +328,11 @@ void main() {
 
     test('returns false at once when another outcome landed first', () async {
       final logbook = _ScriptedLogbook([LogbookNotTip(_id('decision'))]);
-      final answered = await Airlock(logbook, sleep: (duration) async {})
-          .writeOutcomeExtending(
+      final answered =
+          await FlightDirectorEntryWriter(
+            logbook,
+            sleep: (duration) async {},
+          ).writeOutcomeExtending(
             proposed: EntryId.parse(_id('proposal').hex)!,
             extending: _id('decision'),
             result: const NothingRan('test'),
@@ -340,7 +351,10 @@ void main() {
           ),
         ]);
         await expectLater(
-          Airlock(logbook, sleep: (duration) async {}).writeOutcomeExtending(
+          FlightDirectorEntryWriter(
+            logbook,
+            sleep: (duration) async {},
+          ).writeOutcomeExtending(
             proposed: EntryId.parse(_id('proposal').hex)!,
             extending: _id('decision'),
             result: const NothingRan('test'),
@@ -352,7 +366,7 @@ void main() {
     );
   });
 
-  group('Airlock.writeRefusal', () {
+  group('FlightDirectorEntryWriter.writeRefusal', () {
     test(
       'writes no outcome when the entry was already decided elsewhere',
       () async {
@@ -366,7 +380,8 @@ void main() {
           final ProposalToDecide proposal => proposal,
           NotAProposalToDecide(:final why) => throw StateError(why),
         };
-        await Airlock(logbook).writeRefusal(proposal.refusedAsDecidingFailed());
+        await FlightDirectorEntryWriter(logbook)
+            .writeRefusal(proposal.refusedAsDecidingFailed());
         expect(logbook.calls, 1);
       },
     );
@@ -383,14 +398,14 @@ void main() {
         final ProposalToDecide proposal => proposal,
         NotAProposalToDecide(:final why) => throw StateError(why),
       };
-      await Airlock(
+      await FlightDirectorEntryWriter(
         logbook,
         sleep: (duration) async => sleeps.add(duration),
       ).writeRefusal(proposal.refusedAsDecidingFailed());
 
       expect(sleeps, hasLength(1));
       expect(logbook.sent, hasLength(3));
-      expect(logbook.sent.last.kind, outcomeOfProposedActionKind);
+      expect(logbook.sent.last.kind, Kind.outcomeOfProposedAction);
       expect(logbook.sent.last.previous, _id('deny'));
     });
   });
@@ -427,7 +442,7 @@ void main() {
     });
   });
 
-  group('Airlock.writeDecision, retrying a failed write', () {
+  group('FlightDirectorEntryWriter.writeDecision, retrying a failed write', () {
     test('retries a LogbookFailed write until it lands, and records it for '
         'the result to extend', () async {
       final sleeps = <Duration>[];
@@ -436,54 +451,54 @@ void main() {
         _id('decision'),
         _id('result'),
       ]);
-      final airlock = Airlock(
+      final writer = FlightDirectorEntryWriter(
         logbook,
         sleep: (duration) async => sleeps.add(duration),
       );
 
-      final written = await airlock.writeDecision(_decision);
+      final written = await writer.writeDecision(_decision);
       expect(
         written,
         isA<DecisionKept>().having((k) => k.entry, 'entry', _id('decision')),
       );
-      await airlock.answerDeny(_denied(written));
+      await writer.answerDeny(_denied(written));
 
       expect(sleeps, hasLength(1));
-      expect(logbook.sent[1].kind, AirlockDecisionOnAction.kind);
+      expect(logbook.sent[1].kind, FlightDirectorDecisionOnAction.kind);
       expect(logbook.sent[2].previous, _id('decision'));
     });
   });
 
   group('a stop requested while a write waits to retry', () {
     final allowedRead = _decided(ruling: const GrantRead(by: null));
-    // Each retry loop the Airlock has: the decision's, the outcome's, and
+    // Each retry loop the FlightDirectorEntryWriter has: the decision's, the outcome's, and
     // an untaken allow's expiry. [answered] is how many sends succeed first.
     final writes =
         <
           ({
             String name,
             int answered,
-            Future<Object?> Function(Airlock airlock) write,
+            Future<Object?> Function(FlightDirectorEntryWriter writer) write,
           })
         >[
           (
             name: 'writeDecision',
             answered: 0,
-            write: (airlock) => airlock.writeDecision(_decision),
+            write: (writer) => writer.writeDecision(_decision),
           ),
           (
             name: 'answerDeny',
             answered: 1,
-            write: (airlock) async => airlock.answerDeny(
-              _denied(await airlock.writeDecision(_decision)),
+            write: (writer) async => writer.answerDeny(
+              _denied(await writer.writeDecision(_decision)),
             ),
           ),
           (
             name: 'an expiry',
             answered: 1,
-            write: (airlock) async {
-              final kept = _kept(await airlock.writeDecision(allowedRead));
-              return airlock.writeOutcomeExtending(
+            write: (writer) async {
+              final kept = _kept(await writer.writeDecision(allowedRead));
+              return writer.writeOutcomeExtending(
                 proposed: allowedRead.proposed,
                 extending: kept,
                 result: allowExpired,
@@ -499,7 +514,7 @@ void main() {
           final logbook = _DarkAfter(answered);
           final asleep = Completer<void>();
           final stop = Completer<void>();
-          final airlock = Airlock(
+          final writer = FlightDirectorEntryWriter(
             logbook,
             // A backoff that never ends: only the stop can end the wait.
             sleep: (duration) {
@@ -509,7 +524,7 @@ void main() {
             stopRequested: stop.future,
           );
 
-          final writing = write(airlock);
+          final writing = write(writer);
           await asleep.future;
           stop.complete();
 
@@ -524,7 +539,7 @@ void main() {
       test('$name, failing after the stop, throws without waiting', () async {
         final logbook = _DarkAfter(answered);
         final stop = Completer<void>()..complete();
-        final airlock = Airlock(
+        final writer = FlightDirectorEntryWriter(
           logbook,
           // Throws rather than returning, so a write that waits anyway
           // fails here instead of retrying forever.
@@ -534,7 +549,7 @@ void main() {
         await stop.future;
 
         await expectLater(
-          write(airlock),
+          write(writer),
           throwsA(isA<StoppedBeforeTheLogbookAnswered>()),
         );
         expect(
@@ -557,7 +572,7 @@ final class _DarkAfter implements SendsToTheLogbook {
 
   @override
   Future<ObjectId> send(
-    String kind,
+    SenderWritableKind kind,
     Uint8List body, {
     ObjectId? previous,
   }) async {

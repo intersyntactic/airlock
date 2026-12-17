@@ -1,4 +1,4 @@
-/// The airlock as its own service: subscribes to the logbook, builds a
+/// The flight director as its own service: subscribes to the logbook, builds a
 /// [Trajectory] per path from its `event-admitted-to-mission` and
 /// `users-assigned-to-trajectory` entries, and reacts to each `proposed`
 /// entry on a trajectory's own chain.
@@ -7,6 +7,11 @@
 /// through the logbook.
 ///
 /// Environment:
+///   AGENCY                              the agency this flight director
+///                               decides for, as its OS users are named
+///                               (`hart`): root's driver users are named
+///                               for it, and another agency's suits are
+///                               denied.
 ///   FLIGHT_DIRECTOR_LOGBOOK_SOCKET      the writer service's Unix socket
 ///   FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET the writer service's read/subscribe
 ///                               socket
@@ -24,10 +29,25 @@ library;
 import 'dart:io';
 
 import 'package:is_flight_director_service/is_flight_director_service.dart';
+import 'package:is_driver_unit_take_loop/is_driver_unit_take_loop.dart'
+    show ModelDriver;
 import 'package:is_logbook_client/is_logbook_client.dart' show LogbookReader;
-import 'package:is_teams_module/is_teams_module.dart' show TeamsReplyRequests;
+import 'package:is_teams_posting/is_teams_posting.dart' show TeamsPostRequests;
 
 Future<void> main() async {
+  final agency = switch (Platform.environment['AGENCY']) {
+    final name? => Agency.parse(name),
+    null => null,
+  };
+  if (agency == null) {
+    stderr.writeln(
+      'flight director: set AGENCY to the agency this flight director '
+      'decides for: a lowercase letter, then lowercase letters and digits, '
+      'at most ${Agency.maxLength} in all',
+    );
+    exitCode = 64;
+    return;
+  }
   final logbookSocket = Platform.environment['FLIGHT_DIRECTOR_LOGBOOK_SOCKET'];
   final logbookReadSocket =
       Platform.environment['FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET'];
@@ -37,7 +57,7 @@ Future<void> main() async {
       logbookReadSocket == null ||
       modelDriverUsers == null) {
     stderr.writeln(
-      'airlock service: set FLIGHT_DIRECTOR_LOGBOOK_SOCKET, '
+      'flight director: set FLIGHT_DIRECTOR_LOGBOOK_SOCKET, '
       'FLIGHT_DIRECTOR_LOGBOOK_READ_SOCKET and FLIGHT_DIRECTOR_MODEL_DRIVER_USERS',
     );
     exitCode = 64;
@@ -50,13 +70,13 @@ Future<void> main() async {
     );
   } on FormatException catch (e) {
     stderr.writeln(
-      'airlock service: FLIGHT_DIRECTOR_MODEL_DRIVER_USERS: ${e.message}',
+      'flight director: FLIGHT_DIRECTOR_MODEL_DRIVER_USERS: ${e.message}',
     );
     exitCode = 64;
     return;
   } on FileSystemException catch (e) {
     stderr.writeln(
-      'airlock service: FLIGHT_DIRECTOR_MODEL_DRIVER_USERS: cannot read '
+      'flight director: FLIGHT_DIRECTOR_MODEL_DRIVER_USERS: cannot read '
       '$modelDriverUsers: ${e.message}',
     );
     exitCode = 64;
@@ -64,12 +84,15 @@ Future<void> main() async {
   }
 
   final entryIndex = EntryIndex();
-  final grants = GrantsReaches(modelDriversBySignIn: modelDriversByName);
+  final grants = GrantsReaches(
+    agency: agency,
+    modelDriversBySignIn: modelDriversByName,
+  );
   // One SIGTERM watch for both: the service stops taking new entries, and a
   // write the logbook isn't answering stops retrying. `first` ends the
   // watch, so a second SIGTERM ends the process at once.
   final stopRequested = ProcessSignal.sigterm.watch().first.then((_) {});
-  final airlock = Airlock(
+  final writer = FlightDirectorEntryWriter(
     LogbookClient(logbookSocket),
     stopRequested: stopRequested,
   );
@@ -81,51 +104,54 @@ Future<void> main() async {
     _ => false,
   };
   stderr.writeln(
-    'airlock service: subscribing to $logbookReadSocket '
+    'flight director: subscribing to $logbookReadSocket '
     '(proposals ${proposalsEnabled ? 'enabled' : 'disabled'})',
   );
   try {
-    await runAirlockService(
+    await runFlightDirectorService(
       drainOn: stopRequested.asStream(),
       subscribe: () =>
           LogbookReader(logbookReadSocket)
-              .subscribe(kinds: kindsTheAirlockReads),
-      airlock: airlock,
+              .subscribe(kinds: kindsTheFlightDirectorReads),
+      writer: writer,
       proposalsEnabled: proposalsEnabled,
       entryIndex: entryIndex,
-      writeRefusal: airlock.writeRefusal,
-      writeLogbookEntry: airlock.writeLogbookEntry,
-      writeOutcomeExtending: airlock.writeOutcomeExtending,
+      writeRefusal: writer.writeRefusal,
+      writeLogbookEntry: writer.writeLogbookEntry,
+      writeOutcomeExtending: writer.writeOutcomeExtending,
       say: stderr.writeln,
-      onTrajectoryStarted: (trajectory, at, makeup, admission, replyEndpoint) =>
+      onTrajectoryStarted: (trajectory, at, makeup, admission, postEndpoint) =>
           grants.noteTrajectoryStart(
             trajectory,
             at: at,
             makeup: makeup,
             admission: admission,
-            replyEndpoint: replyEndpoint,
+            postEndpoint: postEndpoint,
           ),
+      onProgramDriverServing: grants.noteProgramDriverServing,
+      onProgramDriverStopped: grants.noteProgramDriverStopped,
       onRulesVersion: grants.noteRulesVersion,
       onCallSettingsChosen: grants.noteAllowedCallSettingsChoice,
-      writeAllowedCallSettingsChoice: airlock.writeAllowedCallSettingsChoice,
-      writeRefusedCallSettingsChoice: airlock.writeRefusedCallSettingsChoice,
+      writeAllowedCallSettingsChoice: writer.writeAllowedCallSettingsChoice,
+      writeRefusedCallSettingsChoice: writer.writeRefusedCallSettingsChoice,
+      agency: agency,
       modelDriverOf: grants.modelDriverOf,
       onRead: grants.onRead,
       onWrite: grants.onWrite,
-      onStart: grants.onStart,
+      onRun: grants.onRun,
       onWebRequests: grants.onWebRequests,
       onFetch: grants.onFetch,
       onModelCall: grants.onModelCall,
-      onReply: grants.onReply,
-      webAddressReplies: const TeamsReplyRequests(),
-      // No writer wired for pinned-body replies yet: when one is, build its
-      // collection as `PinnedBodyReplyWriters.of(writers) ?? (throw
-      // StateError('two reply writers claim one address'))` — a collision
-      // must stop the service, not silently turn pinned replies off.
+      onPost: grants.onPost,
+      webAddressPosts: const TeamsPostRequests(),
+      // No writer wired for pinned-body posts yet: when one is, build its
+      // collection as `PinnedBodyPostWriters.of(writers) ?? (throw
+      // StateError('two post writers claim one address'))`, since a
+      // collision must stop the service, not turn pinned posts off.
     );
   } on StoppedBeforeTheLogbookAnswered {
     stderr.writeln(
-      'airlock service: stopped while the logbook was not answering a '
+      'flight director: stopped while the logbook was not answering a '
       'write; the next start answers what it left',
     );
   }

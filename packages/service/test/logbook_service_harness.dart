@@ -11,8 +11,7 @@ import 'dart:typed_data';
 
 import 'package:is_logbook/is_logbook.dart';
 import 'package:is_logbook/service.dart';
-import 'package:is_unix_socket_user_check/is_unix_socket_user_check.dart'
-    show UserId;
+import 'package:is_logbook_vocabulary/is_logbook_vocabulary.dart' show UserId;
 
 /// A running [LogbookService], writing into its own temp directory.
 final class LogbookServiceHarness {

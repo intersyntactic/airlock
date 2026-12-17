@@ -1,16 +1,14 @@
-/// The airlock is the security core: a module that writes requests for a
-/// chat service is outside it, so `lib/` — the decide/trajectory core —
-/// never depends on one by name: a `*_module` import ties every airlock
-/// release to a module's own tag, and puts chat-service code where it must
-/// not run. This test stops that coming back, the same way
-/// is_conversation_vocabulary's own test/dependency_boundary_test.dart
-/// guards its own narrower boundary.
+/// The flight director is the security core: a connector's acting half,
+/// which draws requests for a chat service, is outside it. So `lib/`, the
+/// deciding core, never imports one: an import would tie every release to
+/// that connector's tag and put chat-service code where it must not run.
+/// A connector's acting half is named for what it does, so a package
+/// ending in `_posting` is one.
 ///
-/// `bin/flight_director_service.dart` is the one deliberate exception: it wires
-/// `is_teams_module`'s `TeamsReplyRequests`
-/// directly into the `webAddressReplies` slot `runAirlockService` already
-/// takes as a plain function value, so wiring it there ties only the
-/// binary's own tag to teams_module's, never `lib/`'s.
+/// `bin/flight_director_service.dart` is the one place that wires them:
+/// it hands `is_teams_posting`'s `TeamsPostRequests` to
+/// `runFlightDirectorService`'s `webAddressPosts`, which ties only the binary's
+/// tag to the connector's.
 library;
 
 import 'dart:io';
@@ -38,15 +36,14 @@ Iterable<StringLiteral> _directiveUris(String source) sync* {
   }
 }
 
-/// Whether [packageName] is a module's: ends in `_module`.
-bool _isModulePackage(String packageName) => packageName.endsWith('_module');
+/// Whether [packageName] is a connector's acting half: ends in `_posting`.
+bool _isPostingPackage(String packageName) => packageName.endsWith('_posting');
 
-/// The one module dependency allowed, and only here:
-/// `bin/flight_director_service.dart`'s wiring of `TeamsReplyRequests`.
-const _allowedModuleDependency = 'is_teams_module';
+/// The posting packages bin/ wires, and nothing else imports.
+const _postingWiredByBin = {'is_teams_posting'};
 
 void main() {
-  test('pubspec.yaml names no *_module dependency beyond the one bin/ '
+  test('pubspec.yaml names no *_posting dependency beyond those bin/ '
       'wires', () {
     // cast-ok: pubspec.yaml's own top level is always a map.
     final pubspec =
@@ -57,20 +54,19 @@ void main() {
           ...deps.keys.cast<String>(),
     ];
     final violations = names.where(
-      (name) => _isModulePackage(name) && name != _allowedModuleDependency,
+      (name) => _isPostingPackage(name) && !_postingWiredByBin.contains(name),
     );
     expect(
       violations,
       isEmpty,
       reason:
-          'the airlock depends on no module beyond '
-          '$_allowedModuleDependency — it writes its own replies '
-          'otherwise',
+          'the flight director depends on no posting package beyond '
+          '$_postingWiredByBin',
     );
   });
 
-  test('no Dart file under lib/ imports a *_module package, and bin/ imports '
-      'none beyond the one teams reply writer', () {
+  test('no Dart file under lib/ imports a *_posting package, and bin/ '
+      'imports none beyond those it wires', () {
     final violations = <String>[];
     for (final dir in ['lib', 'bin']) {
       if (!Directory(dir).existsSync()) continue;
@@ -83,11 +79,11 @@ void main() {
           if (target == null) continue;
           final uri = Uri.parse(target);
           if (uri.scheme != 'package' ||
-              !_isModulePackage(uri.pathSegments.first)) {
+              !_isPostingPackage(uri.pathSegments.first)) {
             continue;
           }
           if (dir == 'bin' &&
-              uri.pathSegments.first == _allowedModuleDependency) {
+              _postingWiredByBin.contains(uri.pathSegments.first)) {
             continue;
           }
           violations.add('${file.path}: $target');
@@ -106,7 +102,9 @@ void main() {
     expect(
       dependencies is YamlMap && dependencies.containsKey('is_logbook'),
       isFalse,
-      reason: 'the airlock reaches the logbook through is_logbook_client',
+      reason:
+          'the flight director reaches the logbook through '
+          'is_logbook_client',
     );
 
     final violations = <String>[];

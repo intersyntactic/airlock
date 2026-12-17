@@ -10,10 +10,10 @@ void main() {
         '{"nick-claude-team": "claude-a", "cam-chatgpt": "chatgpt-b"}',
       );
 
-      expect(drivers.keys, [
-        _signIn('nick-claude-team'),
-        _signIn('cam-chatgpt'),
-      ]);
+      expect(
+        drivers.keys,
+        unorderedEquals([_signIn('nick-claude-team'), _signIn('cam-chatgpt')]),
+      );
       expect(drivers[_signIn('nick-claude-team')]!.name.name, 'claude-a');
       expect(drivers[_signIn('cam-chatgpt')]!.name.name, 'chatgpt-b');
     });

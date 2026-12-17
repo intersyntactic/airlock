@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.14.0
+
+Breaking. The airlock is the flight director, on the newest of everything
+(r4).
+
+- Decides through is_flight_director_deciding and writes
+  is_flight_director_entries ^0.3.0 in place of is_airlock_api, with the
+  post names: a trajectory's post endpoint and writer, `onPost`, and
+  `onRun` in place of `onStart`.
+- Reads `AGENCY`, the agency it decides for, and exits 64 when it is
+  missing or invalid. Root's driver users are named for it, and every
+  proposal on another agency's numbered suit is denied.
+- A run is started from the folder its suit's program driver serves, read
+  from that driver's `driver-process-serving` entry.
+- A model call is checked against the model-request and piece entries read
+  from its own trajectory's chain.
+- The deck chief's assignment is read with is_deck_chief_entries ^0.4.0;
+  a call-settings choice is matched to its event by delivery entry and
+  position (is_docking_station_entries ^0.36.0).
+- Posts to Teams are drawn by is_teams_posting ^0.1.1 in place of
+  is_teams_module.
+- `Airlock` is `FlightDirectorEntryWriter`, `runAirlockService` is
+  `runFlightDirectorService`, and `kindsTheAirlockReads` is
+  `kindsTheFlightDirectorReads`.
+
 ## 0.13.1
 
 - After a restart catches up, every decision still unanswered is
