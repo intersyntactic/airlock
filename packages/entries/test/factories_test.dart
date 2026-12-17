@@ -17,14 +17,15 @@ import 'package:is_node_vocabulary/testing.dart';
 import 'package:is_program_request_vocabulary/is_program_request_vocabulary.dart';
 import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart';
 import 'package:is_trajectory_os_user_vocabulary/is_trajectory_os_user_vocabulary.dart'
-    show Suit;
+    show Agency, FileDriverUser, NumberedSuit, ProgramDriverUser;
 import 'package:is_web_address_vocabulary/is_web_address_vocabulary.dart';
 import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart';
 import 'package:test/test.dart';
 
 import 'fixtures.dart';
 
-final suit = Suit.parse('suit-1')!;
+final agency = Agency.parse('hart')!;
+final suit = NumberedSuit.of(agency, 1)!;
 final trajectory = idOf('started root');
 final PlaceInTrajectory place = ProposedForAnIntent.at(3, 0, 1);
 final until = DateTime.utc(2026, 12, 7, 12);
@@ -74,7 +75,7 @@ List<(String, FlightDirectorDecisionOnAction)> eachCase() {
         AllowedRead.of(
           read,
           by: null,
-          driver: FileDriver(suit),
+          driver: FileDriver(FileDriverUser.of(suit)),
           validUntil: until,
           reliedOn: const [],
         ),
@@ -87,7 +88,7 @@ List<(String, FlightDirectorDecisionOnAction)> eachCase() {
         AllowedReadBytes.of(
           read,
           by: byRow,
-          driver: FileDriver(suit),
+          driver: FileDriver(FileDriverUser.of(suit)),
           validUntil: until,
           reliedOn: const [],
         ),
@@ -100,7 +101,7 @@ List<(String, FlightDirectorDecisionOnAction)> eachCase() {
         AllowedWrite.of(
           notes,
           by: byRow,
-          driver: FileDriver(suit),
+          driver: FileDriver(FileDriverUser.of(suit)),
           validUntil: until,
           reliedOn: [rules],
         ),
@@ -115,7 +116,7 @@ List<(String, FlightDirectorDecisionOnAction)> eachCase() {
           args,
           programsIn: binFolder,
           by: makeup,
-          driver: ProgramDriver(suit),
+          driver: ProgramDriver(ProgramDriverUser.of(suit)),
           validUntil: until,
           reliedOn: const [],
         ),
@@ -232,7 +233,7 @@ void main() {
       Args.parse([])!,
       programsIn: binFolder,
       by: makeup,
-      driver: ProgramDriver(suit),
+      driver: ProgramDriver(ProgramDriverUser.of(suit)),
       validUntil: until,
       reliedOn: const [],
     );
@@ -275,7 +276,10 @@ void main() {
 
     test('its own driver reads it', () {
       expect(
-        FlightDirectorDecisionOnAction.readForDriver(body, FileDriver(suit)),
+        FlightDirectorDecisionOnAction.readForDriver(
+          body,
+          FileDriver(FileDriverUser.of(suit)),
+        ),
         isA<ForThisDriver>(),
       );
     });
@@ -291,7 +295,7 @@ void main() {
       expect(
         FlightDirectorDecisionOnAction.readForDriver(
           onAnother.toEntryBody(),
-          FileDriver(suit),
+          FileDriver(FileDriverUser.of(suit)),
         ),
         isA<ForThisDriver>(),
       );
@@ -301,7 +305,7 @@ void main() {
       expect(
         FlightDirectorDecisionOnAction.readForDriver(
           body,
-          FileDriver(Suit.parse('suit-2')!),
+          FileDriver(FileDriverUser.of(NumberedSuit.of(agency, 2)!)),
         ),
         isA<NotForThisDriver>(),
       );

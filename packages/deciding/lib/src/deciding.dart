@@ -17,7 +17,7 @@ import 'package:is_program_request_vocabulary/is_program_request_vocabulary.dart
 import 'package:is_relative_path_vocabulary/is_relative_path_vocabulary.dart';
 import 'package:is_sign_in_vocabulary/is_sign_in_vocabulary.dart';
 import 'package:is_trajectory_os_user_vocabulary/is_trajectory_os_user_vocabulary.dart'
-    show Suit;
+    show Agency, FileDriverUser, NumberedSuit, OneUser, ProgramDriverUser, Suit;
 import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart';
 
 // Deciding: the flight director reads a proposal with what it holds about
@@ -28,8 +28,8 @@ import 'package:is_web_request_vocabulary/is_web_request_vocabulary.dart';
 // read.
 
 /// What the flight director holds about a trajectory, read from its chain,
-/// to decide a proposal on it: its `id`; the `suit` assigned to it once,
-/// which picks its file and program drivers; and where its posts go, the
+/// to decide a proposal on it: its `id`; the `suit` assigned once to the
+/// programs started for it, which picks its file and program drivers; and where its posts go, the
 /// endpoint the docking station admitted with the writer for that
 /// endpoint's kind, null when it has none. Each is fixed for the
 /// trajectory's life.
@@ -170,7 +170,8 @@ final class ProposalToDecide implements ReadToDecide {
   FlightDirectorRefusalOfUndecidedEntry refusedAsDecidingFailed() =>
       FlightDirectorRefusalOfUndecidedEntry.decidingFailed(_stored);
 
-  /// The one way to make a decision entry. Exactly one callback runs: the
+  /// The one way to make a decision entry. Unless [agency] rules the
+  /// trajectory's suit out, exactly one callback runs: the
   /// one for this proposal's kind, handed this proposal's action, or for a
   /// read the path, since a text read and a bytes read of one path reveal
   /// the same file and one rule decides both. It returns
@@ -188,7 +189,13 @@ final class ProposalToDecide implements ReadToDecide {
   /// endpoint: a trajectory with no endpoint is refused, and one whose
   /// endpoint a driver sends to gets [NoDriverForPostEndpoint], since no
   /// driver sends it yet.
+  ///
+  /// [agency] is the flight director's own: a file or program allow goes to
+  /// the driver user of the record's suit, and root's driver users are
+  /// named for [agency]. A numbered suit of another agency is not this
+  /// flight director's to decide for, so every proposal on it is denied.
   FlightDirectorDecisionOnAction decided({
+    required Agency agency,
     required DateTime validUntil,
     required Blocked blocked,
     required ModelDriver? Function(ModelSignInName signIn) modelDriverOf,
@@ -202,16 +209,28 @@ final class ProposalToDecide implements ReadToDecide {
     required PostRuling Function(PostAction action) onPost,
   }) {
     final action = this.action;
-    final suit = trajectory.suit;
     Deny deny(DenialReason reason, List<EntryId> reliedOn) =>
         Deny.of(action, reason, reliedOn);
+    final drivers = _suitDrivers(trajectory.suit, agency);
+    if (drivers == null) {
+      return FlightDirectorDecisionOnAction.answering(
+        _stored,
+        trajectory: trajectory.id,
+        place: place,
+        decision: deny(
+          const RefusedByRules('its suit is another agency\'s'),
+          const [],
+        ),
+      );
+    }
+    final (file: fileDriver, program: programDriver) = drivers;
     final Decision ruled = switch (action) {
       ReadAction(:final path) => switch (onRead(path)) {
         Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
         GrantRead(:final by, :final reliedOn) => AllowedRead.of(
           path,
           by: by,
-          driver: FileDriver(suit),
+          driver: fileDriver,
           validUntil: validUntil,
           reliedOn: reliedOn,
         ),
@@ -221,7 +240,7 @@ final class ProposalToDecide implements ReadToDecide {
         GrantRead(:final by, :final reliedOn) => AllowedReadBytes.of(
           path,
           by: by,
-          driver: FileDriver(suit),
+          driver: fileDriver,
           validUntil: validUntil,
           reliedOn: reliedOn,
         ),
@@ -231,7 +250,7 @@ final class ProposalToDecide implements ReadToDecide {
         GrantWrite(:final by, :final reliedOn) => AllowedWrite.of(
           file,
           by: by,
-          driver: FileDriver(suit),
+          driver: fileDriver,
           validUntil: validUntil,
           reliedOn: reliedOn,
         ),
@@ -244,7 +263,7 @@ final class ProposalToDecide implements ReadToDecide {
             args,
             programsIn: programsIn,
             by: by,
-            driver: ProgramDriver(suit),
+            driver: programDriver,
             validUntil: validUntil,
             reliedOn: reliedOn,
           ),
@@ -382,6 +401,23 @@ GrantToPostAsWebRequests? _drawPost(
     null => null,
   },
   ThroughDriverEndpoint() => null,
+};
+
+/// The file and program drivers of [suit] for a flight director of
+/// [agency]; null for a numbered suit of another agency.
+({FileDriver file, ProgramDriver program})? _suitDrivers(
+  Suit suit,
+  Agency agency,
+) => switch (suit) {
+  final NumberedSuit numbered when numbered.agency == agency => (
+    file: FileDriver(FileDriverUser.of(numbered)),
+    program: ProgramDriver(ProgramDriverUser.of(numbered)),
+  ),
+  NumberedSuit() => null,
+  OneUser() => (
+    file: FileDriver(FileDriverUser.ofRoot(agency)),
+    program: ProgramDriver(ProgramDriverUser.ofRoot(agency)),
+  ),
 };
 
 /// What a module's post writer [draw]s, or null when it throws anything,

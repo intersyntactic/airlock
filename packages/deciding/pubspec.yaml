@@ -10,24 +10,24 @@ environment:
 dependencies:
   is_flight_director_entries:
     path: ../entries
-  is_action_vocabulary: ^0.2.0
-  is_agent_loop_entries: ^0.2.0
+  is_action_vocabulary: ^0.3.0
+  is_agent_loop_entries: ^0.3.0
   is_content_id: ^0.2.1
   is_conversation_vocabulary: ^0.13.0
-  is_driver_unit_take_loop: ^0.8.0
-  is_flight_rules: ^0.29.0
+  is_driver_unit_take_loop: ^0.9.0
+  is_flight_rules: ^0.30.0
   is_logbook_vocabulary: ^0.11.0
   is_model_vocabulary: ^0.8.0
   is_node_vocabulary: ^0.1.0
   is_program_request_vocabulary: ^0.7.1
   is_relative_path_vocabulary: ^0.2.2
   is_sign_in_vocabulary: ^0.1.4
-  is_trajectory_os_user_vocabulary: ^0.3.0
+  is_trajectory_os_user_vocabulary: ^0.4.0
   is_web_request_vocabulary: ^0.12.1
 
 dev_dependencies:
   checked_json: ^0.7.6
-  is_file_request_vocabulary: ^0.8.0
+  is_file_request_vocabulary: ^0.9.0
   is_outcome_vocabulary: ^0.5.0
   is_web_address_vocabulary: ^0.4.0
   lints: ^6.1.0
