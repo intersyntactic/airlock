@@ -33,7 +33,7 @@ dependencies:
   is_flight_rules:
     git:
       url: https://github.com/intersyntactic/flight_rules.git
-      ref: f045e9d56e2c65e709c1f10177ac66f4bd5df204
+      ref: 984042b8f1f83cb2859712e87687baf01c1b1502
   is_logbook_vocabulary: ^0.10.0
   is_model_vocabulary: ^0.8.0
   is_node_vocabulary: ^0.1.0
@@ -51,12 +51,3 @@ dev_dependencies:
   test: ^1.25.0
 
 
-# is_flight_rules at f045e9d pins is_action_vocabulary by the short ref
-# 6b14e4a, and is_agent_loop_entries by the full sha; pub reads the two as
-# different sources, so this makes them one until flight_rules pins the full
-# sha.
-dependency_overrides:
-  is_action_vocabulary:
-    git:
-      url: https://github.com/intersyntactic/action_vocabulary.git
-      ref: 6b14e4ab1723dbb63aa32898a0928648167ad5c4
