@@ -357,8 +357,8 @@ final class FlightDirectorDecisionOnAction extends FlightDirectorDecisionEntry {
       'allow read bytes $path to $driver',
     AllowedWrite(:final file, :final driver) =>
       'allow write ${file.path} (${file.text.length} characters) to $driver',
-    AllowedRun(:final program, :final driver) =>
-      'allow run ${program.value} to $driver',
+    AllowedRun(:final program, :final file, :final driver) =>
+      'allow run ${program.value} as $file to $driver',
     AllowedWebRequests(:final granted, :final driver) =>
       'allow ${granted.requests.length} web request(s) to '
           '${{for (final r in granted.requests) r.request.proposed.origin.value}.join(', ')} '
@@ -431,14 +431,16 @@ Object? _decisionToJson(Decision decision) {
     AllowedWrite(:final file, by: final allowedBy) => {
       'write': {'file': file.toJson(), ...by(allowedBy), ...reliedOn()},
     },
-    AllowedRun(:final program, :final args, by: final allowedBy) => {
-      'run': {
-        'program': program.value,
-        'args': args.toJson(),
-        ...by(allowedBy),
-        ...reliedOn(),
+    AllowedRun(:final program, :final args, :final file, by: final allowedBy) =>
+      {
+        'run': {
+          'program': program.value,
+          'args': args.toJson(),
+          'file': file.toJson(),
+          ...by(allowedBy),
+          ...reliedOn(),
+        },
       },
-    },
     AllowedWebRequests(:final granted) => {
       'makeWebRequests': {
         'requests': [

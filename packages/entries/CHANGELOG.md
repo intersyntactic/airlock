@@ -10,3 +10,11 @@
   reading the rest, and takes the driver from `is_driver_unit_take_loop`.
 - An allowed post holds a `GrantToPostAsWebRequests`, so it can't hold a
   post through a driver.
+- An allowed run names the file it starts: `GrantRun` takes the
+  `ProgramsFolder` the program is started from, and `AllowedRun.file` is
+  that folder and the proposal's program name, an `AbsoluteProgramPath`
+  recorded as the run's `file`. A recorded run whose file is not the one
+  its program names is refused. The program driver runs that file as
+  given, with no PATH search.
+- `Suit` comes from `is_trajectory_os_user_vocabulary`, and `Args` from
+  `is_program_request_vocabulary` 0.7 through `Args.parse`.

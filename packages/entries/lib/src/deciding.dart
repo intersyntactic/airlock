@@ -207,9 +207,10 @@ final class ProposalToDecide implements ReadToDecide {
       },
       RunAction(:final program, :final args) => switch (onRun(action)) {
         Refuse(:final reason, :final reliedOn) => deny(reason, reliedOn),
-        GrantRun(:final by, :final reliedOn) => AllowedRun._(
+        GrantRun(:final by, :final programsIn, :final reliedOn) => AllowedRun._(
           program,
           args,
+          file: programsIn.fileFor(program),
           by: by,
           driver: ProgramDriver(suit),
           validUntil: validUntil,
@@ -549,11 +550,21 @@ final class GrantWrite implements WriteRuling {
   final List<EntryId> reliedOn;
 }
 
-/// A run allowed by [by].
+/// A run allowed by [by], starting the proposal's program from
+/// [programsIn].
 final class GrantRun implements RunRuling {
-  const GrantRun({required this.by, this.reliedOn = const []});
+  const GrantRun({
+    required this.by,
+    required this.programsIn,
+    this.reliedOn = const [],
+  });
 
   final AllowedRunBy by;
+
+  /// The folder the run's program is started from: the file run is this
+  /// folder and the proposal's program name, whatever a PATH search would
+  /// find for that name.
+  final ProgramsFolder programsIn;
 
   @override
   final List<EntryId> reliedOn;

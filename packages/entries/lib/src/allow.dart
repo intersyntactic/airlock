@@ -148,11 +148,12 @@ final class AllowedWrite extends Allow<Wrote> {
   Object? _outputToJson(Wrote output) => output.toJson();
 }
 
-/// A run of [program] with [args].
+/// A run of [program] with [args], starting the program at [file].
 final class AllowedRun extends Allow<RunResult> {
   AllowedRun._(
     this.program,
     this.args, {
+    required this.file,
     required this.by,
     required this.driver,
     required DateTime validUntil,
@@ -161,6 +162,10 @@ final class AllowedRun extends Allow<RunResult> {
 
   final ProgramName program;
   final Args args;
+
+  /// The file the driver starts: its executor's first argument, as given.
+  /// Always the file [program] names, in the folder the ruling gave.
+  final AbsoluteProgramPath file;
   final AllowedRunBy by;
 
   @override
